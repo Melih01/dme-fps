@@ -9,19 +9,12 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Only needed while the engine repository is private: a token with read access to it.
-      - name: Engine access
-        env:
-          TOKEN: ${{ secrets.DME_REPO_TOKEN }}
-        if: env.TOKEN != ''
-        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
       - name: Toolchain
         run: rustup show
       - name: Tests

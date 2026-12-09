@@ -100,7 +100,6 @@ if [ "$("${SSH[@]}" id -u)" != 0 ]; then
 fi
 
 # Source + vendored dependencies: the host needs no access to the engine repository.
-export CARGO_NET_GIT_FETCH_WITH_CLI=true
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/src"

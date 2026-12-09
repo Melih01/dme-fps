@@ -1,4 +1,0 @@
-[net]
-# Fetch the engine with the system git so your git credentials work while the engine
-# repository is private.
-git-fetch-with-cli = true

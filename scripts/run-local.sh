@@ -40,9 +40,6 @@ while [ $# -gt 0 ]; do
 done
 [ "$MIN_PLAYERS" -le "$PLAYERS" ] || MIN_PLAYERS="$PLAYERS"
 
-# The engine repository may be private; let cargo use the system git (and its credentials).
-export CARGO_NET_GIT_FETCH_WITH_CLI=true
-
 if [ "$WEB" = 1 ]; then echo "Building the server, gateway and browser client..."; else echo "Building the server..."; fi
 cargo build --release --bin skirmish-server --bin skirmish-bot --bin web-gateway
 if [ "$WEB" = 1 ]; then

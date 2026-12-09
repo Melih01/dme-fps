@@ -5,7 +5,6 @@
 #   scripts/build-godot.sh ios        iOS device + simulator .xcframework (macOS + Xcode only)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export CARGO_NET_GIT_FETCH_WITH_CLI=true
 LIB=skirmish_godot
 OUT=godot/bin
 mkdir -p "$OUT"
