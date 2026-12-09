@@ -1,0 +1,18 @@
+; Rust simulation extension. Libraries are copied to `bin/` by `scripts/build-godot.sh`.
+[configuration]
+entry_symbol = "gdext_rust_init"
+compatibility_minimum = 4.5
+reloadable = true
+
+[libraries]
+windows.debug.x86_64 = "res://bin/skirmish_godot.dll"
+windows.release.x86_64 = "res://bin/skirmish_godot.dll"
+linux.debug.x86_64 = "res://bin/libskirmish_godot.so"
+linux.release.x86_64 = "res://bin/libskirmish_godot.so"
+android.debug.arm64 = "res://bin/android/arm64-v8a/libskirmish_godot.so"
+android.release.arm64 = "res://bin/android/arm64-v8a/libskirmish_godot.so"
+macos.debug = "res://bin/libskirmish_godot.dylib"
+macos.release = "res://bin/libskirmish_godot.dylib"
+; iOS: .xcframework combining device + simulator frameworks; built by `scripts/build-godot.sh ios`.
+ios.debug = "res://bin/ios/libskirmish_godot.ios.xcframework"
+ios.release = "res://bin/ios/libskirmish_godot.ios.xcframework"

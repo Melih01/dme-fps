@@ -1,0 +1,20 @@
+[package]
+name = "skirmish-godot"
+version = "0.1.0"
+edition = "2021"
+description = "Skirmish Godot 4 extension"
+publish = false
+
+[lib]
+name = "skirmish_godot"
+crate-type = ["cdylib"]
+
+[dependencies]
+godot.workspace = true
+skirmish.workspace = true
+sim-core.workspace = true
+sim-godot.workspace = true
+sim-math.workspace = true
+
+[lints]
+workspace = true

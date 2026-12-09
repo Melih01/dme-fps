@@ -1,0 +1,19 @@
+[package]
+name = "skirmish"
+version = "0.1.0"
+edition = "2021"
+description = "Skirmish game rules: a deterministic first-person deathmatch on the DME engine"
+publish = false
+
+[dependencies]
+bytemuck.workspace = true
+sim-math.workspace = true
+sim-frame.workspace = true
+sim-physics.workspace = true
+sim-core.workspace = true
+
+[dev-dependencies]
+xxhash-rust.workspace = true
+
+[lints]
+workspace = true

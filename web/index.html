@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f15">
+<title>Skirmish</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 rx=%273%27 fill=%27%230b0f15%27/%3E%3Cpath d=%27M8 2v5M8 9v5M2 8h5M9 8h5%27 stroke=%27%23ffb84d%27 stroke-width=%271.6%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud" hidden></div>
+<div id="touch" hidden></div>
+<div id="menu" hidden></div>
+<div id="banner" hidden></div>
+<div id="pause" hidden></div>
+<div id="status" hidden></div>
+<div id="loading">
+  <div class="mark">◆ SKIRMISH</div>
+  <div class="track"><i id="loading-bar"></i></div>
+  <p id="loading-text">Loading…</p>
+</div>
+<div id="rotate"><div class="phone"></div><b>ROTATE YOUR PHONE</b><p>Skirmish is played in landscape. Turn your phone sideways to keep playing.</p></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

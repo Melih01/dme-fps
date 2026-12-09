@@ -1,0 +1,15 @@
+[package]
+name = "web-gateway"
+version = "0.1.0"
+edition = "2021"
+description = "Bridges browser clients (WebSocket) to the DME lobby and match servers (QUIC)"
+publish = false
+
+[dependencies]
+sim-net.workspace = true
+sim-quic.workspace = true
+sim-platform.workspace = true
+tungstenite.workspace = true
+
+[lints]
+workspace = true

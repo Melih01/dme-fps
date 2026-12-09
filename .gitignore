@@ -1,0 +1,11 @@
+/target/
+/deploy/out/
+*.key.der
+.DS_Store
+._*
+/godot/.godot/
+/godot/bin/
+/godot/server.cert.der
+/godot/server.addr
+/web/skirmish_web.wasm
+/node_modules/

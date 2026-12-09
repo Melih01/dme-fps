@@ -1,0 +1,14 @@
+[package]
+name = "skirmish-server"
+version = "0.1.0"
+edition = "2021"
+description = "Skirmish dedicated server, bot, load test and the optional dme-api backend"
+publish = false
+
+[dependencies]
+skirmish.workspace = true
+sim-server.workspace = true
+sim-backend.workspace = true
+
+[lints]
+workspace = true

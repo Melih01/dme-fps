@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = ["crates/skirmish", "crates/server", "crates/web-gateway", "crates/skirmish-web", "crates/godot"]
+# The Godot extension needs the godot crate (and its build), the wasm core is built for
+# wasm32 by scripts/build-web.sh; neither is part of a plain `cargo build` / `cargo test`.
+default-members = ["crates/skirmish", "crates/server", "crates/web-gateway"]
+
+[workspace.dependencies]
+# The engine: https://github.com/Melih01/dme
+sim-core = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-math = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-frame = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-physics = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-net = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-quic = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-platform = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-server = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-backend = { git = "https://github.com/Melih01/dme", branch = "main" }
+sim-godot = { git = "https://github.com/Melih01/dme", branch = "main" }
+godot = { version = "0.5", features = ["api-4-5"] }
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+skirmish = { path = "crates/skirmish" }
+
+[workspace.lints.clippy]
+# clippy.toml forbids non-deterministic float functions in simulation code.
+disallowed_methods = "deny"
+
+# Same optimization level everywhere, so determinism tests exercise the same code in debug and release.
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

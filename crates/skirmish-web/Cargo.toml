@@ -1,0 +1,19 @@
+[package]
+name = "skirmish-web"
+version = "0.1.0"
+edition = "2021"
+description = "Skirmish browser core: rules, prediction and rollback compiled to WebAssembly"
+publish = false
+
+# Built for wasm32-unknown-unknown by scripts/build-web.sh.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+skirmish.workspace = true
+sim-core.workspace = true
+sim-math.workspace = true
+sim-net.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Only needed while the engine repository is private: a token with read access to it.
+      - name: Engine access
+        env:
+          TOKEN: ${{ secrets.DME_REPO_TOKEN }}
+        if: env.TOKEN != ''
+        run: git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+      - name: Toolchain
+        run: rustup show
+      - name: Tests
+        run: cargo test --release
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Browser core (wasm)
+        run: bash scripts/build-web.sh
+      - name: Godot extension
+        run: cargo build --release -p skirmish-godot
+      - name: Map is up to date
+        run: python3 crates/skirmish/level/make_level.py && git diff --exit-code
