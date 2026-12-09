@@ -5,6 +5,10 @@ Godot 4 game**, both in the same matches. It is a complete example of what you c
 [DME](https://github.com/Melih01/dme), a deterministic, server-authoritative rollback netcode
 engine written in Rust.
 
+**Play it now in your browser: <https://fps.melihpampal.com>.** No install needed; open it in two
+windows (or send the link to a friend) and press **Quick match**. The demo server is in Istanbul,
+so players far from Turkey may see higher ping and more noticeable corrections.
+
 | In the browser | Godot client |
 |---|---|
 | ![Browser client](docs/skirmish-web.png) | ![Godot client](docs/skirmish-fight.png) |
