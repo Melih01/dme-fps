@@ -2111,7 +2111,7 @@ dependencies = [
 [[package]]
 name = "sim-backend"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "argon2",
  "axum",
@@ -2130,7 +2130,7 @@ dependencies = [
 [[package]]
 name = "sim-core"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "bytemuck",
  "sim-frame",
@@ -2142,7 +2142,7 @@ dependencies = [
 [[package]]
 name = "sim-frame"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "bytemuck",
  "sim-math",
@@ -2152,7 +2152,7 @@ dependencies = [
 [[package]]
 name = "sim-godot"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "godot",
  "qrcode",
@@ -2167,7 +2167,7 @@ dependencies = [
 [[package]]
 name = "sim-math"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
@@ -2177,7 +2177,7 @@ dependencies = [
 [[package]]
 name = "sim-net"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -2190,7 +2190,7 @@ dependencies = [
 [[package]]
 name = "sim-physics"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "bytemuck",
  "postcard",
@@ -2202,7 +2202,7 @@ dependencies = [
 [[package]]
 name = "sim-platform"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "blake3",
  "serde_json",
@@ -2215,7 +2215,7 @@ dependencies = [
 [[package]]
 name = "sim-quic"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "bytes",
  "quinn",
@@ -2227,7 +2227,7 @@ dependencies = [
 [[package]]
 name = "sim-rollback"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "bytemuck",
  "sim-core",
@@ -2236,7 +2236,7 @@ dependencies = [
 [[package]]
 name = "sim-server"
 version = "0.1.0"
-source = "git+https://github.com/Melih01/dme?branch=main#6f61a72578ae5dc65fedd89fa0231f22eac55d52"
+source = "git+https://github.com/Melih01/dme?branch=main#2ce366cf98409bb07193e006926cd01670355523"
 dependencies = [
  "sim-core",
  "sim-net",
