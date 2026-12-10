@@ -49,7 +49,9 @@ players built from bevelled boxes (`shapes.gd`), sounds synthesized at startup.
   client per browser (social state goes to the browser as JSON, commands come back as text) and,
   once a match is assigned, relays binary match packets between the WebSocket and the match
   server's QUIC connection unchanged. It does not understand game packets, so it works for any
-  DME game.
+  DME game. The match connection is kept per guest key for 90 s after a WebSocket drops, so a
+  browser that reconnects (`rejoin <match>`) carries on in the same match without the match server
+  noticing.
 - **Renderer:** `web/` is the Three.js counterpart of the Godot client: the same map file, surface
   shader, weapon and player models; WebAudio sounds; HTML HUD and menus; touch controls.
 - **Render clock:** simulation ticks and display frames do not line up (a frame can contain zero or

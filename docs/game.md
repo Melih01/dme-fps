@@ -28,7 +28,7 @@ DME game, players only send their inputs; the world is simulated bit-identically
 | Move | W A S D | left stick |
 | Look | mouse | drag on the right half of the screen |
 | Fire | left click | FIRE (drag while holding to keep turning) |
-| Aim | right click | AIM (toggle) |
+| Aim | right click (hold; toggle on Macs, changeable in the pause menu) | AIM (toggle) |
 | Jump | space | JUMP |
 | Sprint | Shift | push the stick all the way forward |
 | Reload | R | RELOAD |

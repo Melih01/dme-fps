@@ -19,8 +19,14 @@ export class Net {
     this.onPacket = () => {};
     this.onError = () => {};
     this.onStatus = () => {};
+    this.onRejoin = () => {};     // (ok): answer to `rejoin` after a reconnect during a match
+    // The match being played (id), so a reconnected WebSocket can take its relay back over.
+    this.match = null;
     this._retry = 500;
+    this.heard = performance.now();
     this._closed = false;
+    // Keeps the gateway from closing an idle connection (it drops silent ones after a while).
+    setInterval(() => this._send('ping'), 20000);
     // null: no session; 'login': existing account; { name }: new account with this name.
     this.mode = null;
     this.secret = Net.loadSecret();
@@ -105,9 +111,12 @@ export class Net {
       this.connected = true;
       this._retry = 500;
       this._hello();
+      // The connection dropped during a match: the gateway kept the match relay for this key.
+      if (this.mode && this.match !== null) this._send(`rejoin ${this.match}`);
       this.onStatus();
     };
     ws.onmessage = (event) => {
+      this.heard = performance.now();
       if (typeof event.data !== 'string') {
         this.onPacket(new Uint8Array(event.data));
         return;
@@ -128,20 +137,38 @@ export class Net {
         this.queue = -1;
         // Login and sign-up rejections are shown separately via `reject` in the state JSON.
         if (this.snapshot.state === 2) this.onError(`The server refused the request (${body}).`);
+      } else if (kind === 'J') {
+        this.onRejoin(body === '1');
       } else if (kind === 'E') {
         this.onError(body);
       }
     };
-    ws.onclose = () => {
-      this.connected = false;
-      this.queue = -1;
-      this.snapshot = { state: this.mode ? 1 : 0 };
-      this.onSnapshot(this.snapshot);
-      this.onStatus();
-      if (!this._closed) setTimeout(() => this._open(), this._retry);
-      this._retry = Math.min(this._retry * 2, 8000);
-    };
+    ws.onclose = () => this._dropped(ws);
     ws.onerror = () => {};
+  }
+
+  _dropped(ws) {
+    if (ws !== this.ws) return;
+    this.ws = null;
+    this.connected = false;
+    this.queue = -1;
+    this.snapshot = { state: this.mode ? 1 : 0 };
+    this.onSnapshot(this.snapshot);
+    this.onStatus();
+    if (!this._closed) setTimeout(() => this._open(), this._retry);
+    this._retry = Math.min(Math.max(this._retry * 2, 500), 8000);
+  }
+
+  /// Drops the connection and opens a new one (used when the server has gone silent although the
+  /// socket looks open: after sleep or a network change a dead TCP connection can take minutes
+  /// to report itself closed).
+  reconnect() {
+    const ws = this.ws;
+    if (!ws) return;
+    this._retry = 0;
+    this._dropped(ws);
+    ws.onopen = ws.onmessage = ws.onclose = null;
+    try { ws.close(); } catch { /* already closed */ }
   }
 
   get ready() {
@@ -167,6 +194,7 @@ export class Net {
   }
 
   leaveMatch() {
+    this.match = null;
     this._send('leave');
   }
 
