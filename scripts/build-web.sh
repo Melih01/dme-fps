@@ -18,5 +18,5 @@ cargo build --release -p skirmish-web --target wasm32-unknown-unknown --target-d
 cp -f "$OUT/wasm32-unknown-unknown/release/skirmish_web.wasm" web/skirmish_web.wasm
 sync
 # Is the file really a wasm module (starts with "\0asm")?
-[ "$(head -c 4 web/skirmish_web.wasm | xxd -p)" = "0061736d" ] || { echo "skirmish_web.wasm is corrupt" >&2; exit 1; }
+[ "$(od -An -tx1 -N4 web/skirmish_web.wasm | tr -d " \n")" = "0061736d" ] || { echo "skirmish_web.wasm is corrupt" >&2; exit 1; }
 ls -la web/skirmish_web.wasm

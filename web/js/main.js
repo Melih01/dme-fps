@@ -36,7 +36,10 @@ const wrap = (value, lo, hi) => lo + ((((value - lo) % (hi - lo)) + (hi - lo)) %
 const smoothstep = THREE.MathUtils.smoothstep;
 
 const isTouch = params.has('touch') || (navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches);
-const settings = { mouse: 0.0022, touch: 0.0052, volume: 0.8, quality: isTouch ? 0 : 2 };
+const isMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform ?? '');
+// Aim toggles by default on Macs: a trackpad or Magic Mouse cannot hold the right button and
+// click the left one at the same time, so a held aim made firing while aiming impossible.
+const settings = { mouse: 0.0022, touch: 0.0052, volume: 0.8, quality: isTouch ? 0 : 2, aimToggle: isMac };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('skirmish.settings') ?? '{}')); } catch { /* private mode */ }
 const quality = params.has('quality') ? Number(params.get('quality')) : settings.quality;
 const saveSettings = () => { try { localStorage.setItem('skirmish.settings', JSON.stringify(settings)); } catch { /* private mode */ } };
@@ -161,7 +164,10 @@ const liveView = (id) => {
 const killer = { name: '', color: '#fff' };
 const autoplay = params.get('autoplay');
 const keys = new Set();
+/// Mouse buttons held, as in `MouseEvent.buttons`: 1 left, 2 right, 4 middle.
 let mouseButtons = 0;
+/// Aim switched on by a click in toggle mode (see `settings.aimToggle`).
+let aimLatched = false;
 
 // --- Input --------------------------------------------------------------------------------------
 window.addEventListener('keydown', (event) => {
@@ -171,16 +177,34 @@ window.addEventListener('keydown', (event) => {
 });
 window.addEventListener('keyup', (event) => keys.delete(event.code));
 window.addEventListener('blur', () => { keys.clear(); mouseButtons = 0; });
-canvas.addEventListener('mousedown', (event) => {
+// Buttons are read from `event.buttons` (the full set held), not from which button changed: a
+// second button pressed while another is held ("chorded") arrives as a pointermove, not as a
+// pointerdown, and some browsers/devices skip the matching mousedown, so counting single
+// presses and releases lost the left click while the right one (aim) was held.
+const BUTTON_BITS = [1, 4, 2, 8, 16];
+function pressButtons(event) {
+  if (!playing || touch || document.pointerLockElement !== canvas) return;
+  const before = mouseButtons;
+  mouseButtons = event.buttons ?? mouseButtons;
+  // A press with `buttons` not yet updated (seen on some macOS setups): count the button itself.
+  if (event.type.endsWith('down')) mouseButtons |= BUTTON_BITS[event.button] ?? 0;
+  if (settings.aimToggle && (mouseButtons & 2) && !(before & 2)) aimLatched = !aimLatched;
+}
+canvas.addEventListener('pointerdown', (event) => {
   sfx.unlock();
-  if (!playing || touch) return;
+  if (!playing || touch || event.pointerType === 'touch') return;
   if (document.pointerLockElement !== canvas) {
     if (!paused) lockPointer();
     return;
   }
-  mouseButtons |= 1 << event.button;
+  pressButtons(event);
 });
-window.addEventListener('mouseup', (event) => { mouseButtons &= ~(1 << event.button); });
+canvas.addEventListener('mousedown', pressButtons);
+// A chorded press or release is a pointermove whose `button` names the button that changed
+// (plain moves have -1 and are ignored: Chrome also sends synthetic ones with stale `buttons`).
+document.addEventListener('pointermove', (event) => { if (event.pointerType !== 'touch' && event.button >= 0) pressButtons(event); });
+window.addEventListener('pointerup', (event) => { mouseButtons = event.buttons ?? 0; });
+window.addEventListener('mouseup', (event) => { mouseButtons = event.buttons ?? 0; });
 canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 document.addEventListener('mousemove', (event) => {
   if (!playing || document.pointerLockElement !== canvas) return;
@@ -198,10 +222,12 @@ if (touch) touch.onPause = () => openPause();
 
 /// Locks the pointer. The browser only allows this inside a user gesture; if refused (e.g. when
 /// a match starts on its own) we wait for the player to click the canvas.
-function lockPointer() {
+function lockPointer(reopenPause = false) {
   try {
     const request = canvas.requestPointerLock?.();
-    request?.catch?.(() => {});
+    // Chrome refuses a new lock for about a second after Esc released one: the pause menu comes
+    // back instead of leaving the game running without mouse input (which looked frozen).
+    request?.catch?.(() => { if (reopenPause && playing && !paused && !touch && !autoplay) openPause(); });
   } catch { /* not supported */ }
 }
 
@@ -223,7 +249,7 @@ function readInput() {
   let buttons = 0;
   if (key('Space')) buttons |= BTN.jump;
   if (mouseButtons & 1) buttons |= BTN.fire;
-  if (mouseButtons & 4) buttons |= BTN.aim;
+  if (settings.aimToggle ? aimLatched : (mouseButtons & 2)) buttons |= BTN.aim;
   if (key('KeyR')) buttons |= BTN.reload;
   if (key('ShiftLeft') || key('ShiftRight')) buttons |= BTN.sprint;
   if (key('KeyQ') || key('Digit1') || key('Digit2')) buttons |= BTN.swap;
@@ -264,6 +290,7 @@ function autoInput() {
 function begin() {
   playing = true;
   paused = false;
+  aimLatched = false;
   // If a touch device is held upright, a "rotate" hint appears during play (the menu works upright too).
   document.body.classList.add('in-game');
   facedSpawn = false;
@@ -322,7 +349,7 @@ function resume() {
   paused = false;
   $('pause').hidden = true;
   if (touch) touch.root.hidden = false;
-  else lockPointer();
+  else lockPointer(true);
 }
 
 function buildPause() {
@@ -330,6 +357,7 @@ function buildPause() {
   root.innerHTML = `<div class="card"><h2>PAUSED</h2>
     <label>${touch ? 'Look sensitivity' : 'Mouse sensitivity'}<input type="range" id="set-sens" min="0" max="100"></label>
     <label>Volume<input type="range" id="set-volume" min="0" max="100"></label>
+    ${touch ? '' : '<label>Aim (right click)<select id="set-aim"><option value="0">Hold</option><option value="1">Toggle</option></select></label>'}
     <label>Graphics<select id="set-quality"><option value="0">Low</option><option value="1">Medium</option><option value="2">High</option><option value="3">Ultra</option></select></label>
     <p class="note" id="set-note" hidden>Graphics changes apply after reloading the page.</p>
     <button class="primary" id="pause-resume">Resume</button>
@@ -349,6 +377,15 @@ function buildPause() {
     sfx.setVolume(settings.volume);
     saveSettings();
   });
+  const aim = $('set-aim');
+  if (aim) {
+    aim.value = settings.aimToggle ? '1' : '0';
+    aim.addEventListener('change', () => {
+      settings.aimToggle = aim.value === '1';
+      aimLatched = false;
+      saveSettings();
+    });
+  }
   const pick = $('set-quality');
   pick.value = String(clamp(quality, 0, 3));
   pick.addEventListener('change', () => {
@@ -379,6 +416,23 @@ function followRoom() {
     return;
   }
   if (menu.inRoom()) hud.names = net.snapshot.room.members.map((m) => m.name);
+}
+
+/// Watches the connection during an online match: a socket that looks open but has gone silent
+/// is reopened (dead TCP connections after sleep or a network change can take minutes to close
+/// by themselves), and a match that cannot be reached for a long time is left with a message
+/// instead of standing still forever.
+let lostSince = 0;
+function watchConnection(now) {
+  if (!playing || !online) { lostSince = 0; return; }
+  if (net.connected && now - net.heard > 4000) net.reconnect();
+  if (core.state() === 4 && net.connected) { lostSince = 0; return; }
+  if (!lostSince) lostSince = now;
+  if (now - lostSince > 30000) {
+    console.log(statusLine('MATCH connection lost'));
+    leaveMatch();
+    menu.say('Lost the connection to the match.');
+  }
 }
 
 function checkRejected() {
@@ -425,10 +479,19 @@ function play(delta) {
     idleCamera();
     return;
   }
-  if (!statusEl.hidden) {
+  // Connection trouble mid-match (the core reconnects on its own; the WebSocket reconnects in
+  // `Net`): the world stands still meanwhile, so say why instead of looking frozen.
+  const reconnecting = online && (core.state() !== 4 || !net.connected);
+  // A match that started on its own cannot take the mouse until the player clicks.
+  const needsClick = !touch && !autoplay && !paused && document.pointerLockElement !== canvas;
+  if (reconnecting || needsClick) {
+    const text = reconnecting ? 'Connection lost — reconnecting…' : 'Click to play';
+    statusEl.hidden = false;
+    if (statusEl.textContent !== text) statusEl.textContent = text;
+  } else if (!statusEl.hidden) {
     statusEl.hidden = true;
-    hud.root.hidden = false;
   }
+  hud.root.hidden = false;
   const players = info[0];
   const local = clamp(core.localSlot(), 0, players - 1);
 
@@ -457,6 +520,7 @@ function play(delta) {
     if (!localAlive) sfx.play('respawn', -8);
   }
   if (!alive && localAlive) deathTime = 0;
+  if (!alive) aimLatched = false;
   localAlive = alive;
 
   events(info, players, local);
@@ -703,6 +767,7 @@ function frame(now) {
   if (core) {
     followRoom();
     checkRejected();
+    watchConnection(now);
     if (playing) play(delta);
     else idleCamera();
   }
@@ -791,6 +856,13 @@ async function start() {
   menu = new Menu($('menu'), $('banner'), net);
   menu.onSolo = () => startOffline(1);
   net.onPacket = (bytes) => { if (online) core.pushPacket(bytes); };
+  // The gateway could not hand the match back after a reconnect (e.g. it was restarted).
+  net.onRejoin = (ok) => {
+    if (ok || !playing || !online) return;
+    console.log(statusLine('MATCH rejoin refused'));
+    leaveMatch();
+    menu.say('Lost the connection to the match.');
+  };
   net.onMatch = (id, slot, ticket) => {
     // After a reconnect the same match is announced again: keep the running session.
     if (playing && online && matchId === id) return;
@@ -801,6 +873,7 @@ async function start() {
     }
     online = true;
     matchId = id;
+    net.match = id;
     fromRoom = false;
     hud.names = [];
     console.log(`SOCIAL match joined id=${id} slot=${slot}`);
@@ -829,7 +902,7 @@ async function start() {
   $('loading').classList.add('done');
   setTimeout(() => { $('loading').hidden = true; }, 600);
   // Test hook: browser tests read state from here.
-  window.skirmish = { status: () => statusLine('SKIRMISH'), core, net, menu, leave: leaveMatch };
+  window.skirmish = { status: () => statusLine('SKIRMISH'), core, net, menu, leave: leaveMatch, input: () => readInput() };
   if (params.has('offline')) startOffline(Number(params.get('offline')));
   else if (params.get('drive') === 'quick') {
     const wait = setInterval(() => {

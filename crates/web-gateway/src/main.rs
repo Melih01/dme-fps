@@ -21,11 +21,20 @@
 //! Text messages from the browser (the first word is the operation):
 //! `hello <64 hex digits>` signs in with a guest key; `cmd <op> <argument>` is a social command
 //! (see `SocialClient::text_command`); `quick` joins the quick-match queue; `cancel` leaves the
-//! queue; `leave` closes the match relay.
+//! queue; `leave` closes the match relay; `rejoin <match>` takes over the match relay of an
+//! earlier connection with the same guest key (see below); `ping` does nothing (keeps the
+//! connection from timing out while the browser sits in the menu).
 //!
 //! Text messages to the browser (the first character is the kind): `S<json>` social state,
 //! `M<match> <slot> <ticket hex>` match assigned (binary messages now go to this match),
-//! `Q<waiting>` queued, `R<reason>` lobby rejected, `E<text>` error.
+//! `Q<waiting>` queued, `R<reason>` lobby rejected, `E<text>` error, `J1`/`J0` rejoin succeeded or
+//! failed.
+//!
+//! Reconnecting: a WebSocket can drop in the middle of a match (Wi-Fi hiccup, laptop sleep, a
+//! proxy restart). The match relay does not belong to the WebSocket: it is kept per guest key
+//! for a while (`PARK`), so the browser reconnects, signs in and sends `rejoin <match>`; packets
+//! then flow over the same QUIC connection again and the match server sees no change of address.
+//! A connection that sends nothing for `IDLE_TIMEOUT` is closed (half-open TCP connections).
 //!
 //! Encryption: the gateway listens for plain WebSocket; when exposing it to the internet, put a
 //! TLS-terminating proxy (Caddy, nginx) in front and have the gateway listen only on the loopback
@@ -40,8 +49,9 @@ use sim_quic::QuicClient;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::{Message, WebSocket};
 
@@ -67,14 +77,39 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// State of one browser connection.
+/// How long a match relay outlives the WebSocket that opened it, waiting for a `rejoin`.
+const PARK: Duration = Duration::from_secs(90);
+/// A browser connection that sends nothing for this long is closed. Browsers send `ping`
+/// regularly; a match sends input many times a second.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A match relay (QUIC connection to the match server), kept per guest key so that a browser
+/// that reconnects can take it over.
+struct Relay {
+    match_id: u64,
+    client: QuicClient,
+    /// The connection (session id) that currently forwards this relay's packets.
+    owner: u64,
+    /// Set when the owning connection closed; the relay is dropped after `PARK`.
+    orphaned: Option<Instant>,
+}
+
+type Relays = Arc<Mutex<BTreeMap<[u8; 32], Relay>>>;
+
+/// Drops relays nobody took over in time.
+fn prune(relays: &mut BTreeMap<[u8; 32], Relay>) {
+    relays.retain(|_, r| r.orphaned.is_none_or(|t| t.elapsed() < PARK));
+}
+
 struct Session {
+    /// Unique per WebSocket connection.
+    id: u64,
+    relays: Relays,
     lobby: SocketAddr,
     certificate: Arc<Vec<u8>>,
     secret: Option<[u8; 32]>,
     social: Option<SocialClient<QuicClient>>,
     queue: Option<LobbyClient<QuicClient>>,
-    /// The open match relay and that match's id.
-    relay: Option<(u64, QuicClient)>,
     /// The last announced match: each assignment is announced once.
     announced: Option<u64>,
     last_json: String,
@@ -94,6 +129,9 @@ impl Session {
                     out.push(Message::text("Einvalid key"));
                     return;
                 };
+                if self.secret != Some(secret) {
+                    self.close();
+                }
                 self.secret = Some(secret);
                 self.last_json.clear();
                 match SocialClient::quic(self.lobby, &self.certificate, secret, op == "hello") {
@@ -106,6 +144,7 @@ impl Session {
             }
             // Drops the session (after the account is deleted, or when name selection is abandoned).
             "logout" => {
+                self.close();
                 self.social = None;
                 self.queue = None;
                 self.secret = None;
@@ -134,27 +173,85 @@ impl Session {
                     queue.cancel();
                 }
             }
-            "leave" => self.relay = None,
+            "leave" => {
+                if let Some(secret) = self.secret {
+                    let mut relays = self.relays.lock().unwrap();
+                    if relays.get(&secret).is_some_and(|r| r.owner == self.id) {
+                        relays.remove(&secret);
+                    }
+                }
+                self.announced = None;
+            }
+            "rejoin" => {
+                let wanted: Option<u64> = rest.trim().parse().ok();
+                let taken = match (self.secret, wanted) {
+                    (Some(secret), Some(id)) => self.take_relay(secret, id),
+                    _ => false,
+                };
+                if taken {
+                    self.announced = wanted;
+                }
+                out.push(Message::text(if taken { "J1" } else { "J0" }));
+            }
+            "ping" => {}
             _ => out.push(Message::text("Eunknown message")),
         }
     }
 
     /// If a new match was assigned, connects to it and notifies the browser.
+    /// Makes this connection the owner of the relay to match `id` kept for `secret` (opened by
+    /// an earlier connection). Packets that arrived in between are stale and are dropped.
+    fn take_relay(&mut self, secret: [u8; 32], id: u64) -> bool {
+        let mut relays = self.relays.lock().unwrap();
+        prune(&mut relays);
+        let Some(relay) = relays.get_mut(&secret).filter(|r| r.match_id == id) else { return false };
+        relay.owner = self.id;
+        relay.orphaned = None;
+        while relay.client.recv().is_some() {}
+        true
+    }
+
     fn assigned(&mut self, a: Assignment, out: &mut Vec<Message>) {
         if self.announced == Some(a.match_id) {
             return;
         }
+        let Some(secret) = self.secret else { return };
         self.announced = Some(a.match_id);
-        match QuicClient::connect(a.addr, &self.certificate) {
-            Ok(client) => {
-                self.relay = Some((a.match_id, client));
-                out.push(Message::text(format!("M{} {} {}", a.match_id, a.slot, hex(&a.ticket))));
+        // The same match announced again after a reconnect: keep its relay, so the match
+        // server sees the same connection.
+        if !self.take_relay(secret, a.match_id) {
+            match QuicClient::connect(a.addr, &self.certificate) {
+                Ok(client) => {
+                    let relay = Relay { match_id: a.match_id, client, owner: self.id, orphaned: None };
+                    self.relays.lock().unwrap().insert(secret, relay);
+                }
+                Err(e) => {
+                    out.push(Message::text(format!("Ecould not connect to match: {e}")));
+                    return;
+                }
             }
-            Err(e) => out.push(Message::text(format!("Ecould not connect to match: {e}"))),
+        }
+        out.push(Message::text(format!("M{} {} {}", a.match_id, a.slot, hex(&a.ticket))));
+    }
+
+    /// Forwards a match packet from the browser.
+    fn send_match(&mut self, data: &[u8]) {
+        let Some(secret) = self.secret else { return };
+        if let Some(relay) = self.relays.lock().unwrap().get_mut(&secret).filter(|r| r.owner == self.id) {
+            relay.client.send(sim_quic::Server, data);
         }
     }
 
-    /// Advances the lobby clients; puts changed state and packets from the match into `out`.
+    /// The WebSocket closed: the relay waits for a `rejoin` from a new connection.
+    fn close(&mut self) {
+        let Some(secret) = self.secret else { return };
+        let mut relays = self.relays.lock().unwrap();
+        if let Some(relay) = relays.get_mut(&secret).filter(|r| r.owner == self.id) {
+            relay.orphaned = Some(Instant::now());
+        }
+        prune(&mut relays);
+    }
+
     fn poll(&mut self, now_ms: u64, out: &mut Vec<Message>) {
         let mut assignment = None;
         if let Some(social) = &mut self.social {
@@ -192,9 +289,11 @@ impl Session {
         if let Some(a) = assignment {
             self.assigned(a, out);
         }
-        if let Some((_, relay)) = &mut self.relay {
-            while let Some((_, packet)) = relay.recv() {
-                out.push(Message::binary(packet));
+        if let Some(secret) = self.secret {
+            if let Some(relay) = self.relays.lock().unwrap().get_mut(&secret).filter(|r| r.owner == self.id) {
+                while let Some((_, packet)) = relay.client.recv() {
+                    out.push(Message::binary(packet));
+                }
             }
         }
     }
@@ -261,7 +360,10 @@ fn serve_file(mut stream: TcpStream, head: &str, root: &Path) {
     let _ = stream.write_all(&response);
 }
 
-fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: Option<Arc<PathBuf>>) {
+/// Session ids (one per WebSocket connection).
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: Option<Arc<PathBuf>>, relays: Relays) {
     let _ = stream.set_nodelay(true);
     // The handshake runs in blocking mode with a timeout; everything after is non-blocking.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -276,18 +378,26 @@ fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: O
     if socket.get_ref().set_nonblocking(true).is_err() {
         return;
     }
-    let started = Instant::now();
     let mut session = Session {
+        id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+        relays,
         lobby,
         certificate,
         secret: None,
         social: None,
         queue: None,
-        relay: None,
         announced: None,
         last_json: String::new(),
         last_queue: None,
     };
+    run(&mut socket, &mut session);
+    session.close();
+}
+
+/// Serves one browser connection until it closes or goes silent.
+fn run(socket: &mut WebSocket<TcpStream>, session: &mut Session) {
+    let started = Instant::now();
+    let mut heard = Instant::now();
     let mut out: Vec<Message> = Vec::new();
     loop {
         let mut busy = false;
@@ -296,13 +406,13 @@ fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: O
             match socket.read() {
                 Ok(Message::Text(text)) => {
                     busy = true;
+                    heard = Instant::now();
                     session.text(text.as_str(), &mut out);
                 }
                 Ok(Message::Binary(data)) => {
                     busy = true;
-                    if let Some((_, relay)) = &mut session.relay {
-                        relay.send(sim_quic::Server, &data);
-                    }
+                    heard = Instant::now();
+                    session.send_match(&data);
                 }
                 Ok(Message::Close(_)) => return,
                 Ok(_) => {}
@@ -310,8 +420,11 @@ fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: O
                 Err(_) => break,
             }
         }
+        if heard.elapsed() > IDLE_TIMEOUT {
+            return;
+        }
         session.poll(started.elapsed().as_millis() as u64, &mut out);
-        if !send_all(&mut socket, &mut out) {
+        if !send_all(socket, &mut out) {
             return;
         }
         if !busy {
@@ -356,6 +469,7 @@ fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind(&listen)?;
     println!("web-gateway listening for WebSocket on {listen}; lobby {lobby}; at most {max_clients} connections");
     let active = Arc::new(AtomicUsize::new(0));
+    let relays: Relays = Arc::default();
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         if active.load(Ordering::Relaxed) >= max_clients {
@@ -364,9 +478,10 @@ fn main() -> std::io::Result<()> {
         let certificate = certificate.clone();
         let web = web.clone();
         let active = active.clone();
+        let relays = relays.clone();
         active.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || {
-            serve(stream, lobby, certificate, web);
+            serve(stream, lobby, certificate, web, relays);
             active.fetch_sub(1, Ordering::Relaxed);
         });
     }

@@ -8,8 +8,11 @@ import * as THREE from 'three';
 import { chamferBox, srgb } from './world.js';
 
 const VIEW_FOV = 52;
-const HIP = [new THREE.Vector3(0.108, -0.112, -0.48), new THREE.Vector3(0.09, -0.1, -0.48)];
-const AIM = [new THREE.Vector3(0, -0.0795, -0.3), new THREE.Vector3(0, -0.066, -0.36)];
+const HIP = [new THREE.Vector3(0.108, -0.112, -0.48), new THREE.Vector3(0.095, -0.098, -0.44)];
+/// Extra hip-fire rotation (x pitch, y yaw, z roll; radians): the pistol is turned a little
+/// inward and canted so its side and the hands show instead of only its back.
+const HIP_TURN = [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.02, 0.12, -0.08)];
+const AIM = [new THREE.Vector3(0, -0.0795, -0.3), new THREE.Vector3(0, -0.0625, -0.5)];
 const MAGAZINE_REST = [new THREE.Vector3(0, -0.05, -0.04), new THREE.Vector3(0, -0.06, 0.045)];
 const rad = THREE.MathUtils.degToRad;
 const smoothstep = THREE.MathUtils.smoothstep;
@@ -126,9 +129,10 @@ export class WeaponView {
     return flash;
   }
 
-  /// Arm: a gloved hand and a sleeve from hand to elbow.
+  /// Arm: a gloved hand (unless `grip` is null: the hand is built separately) and a sleeve
+  /// from hand to elbow.
   _buildArm(parent, hand, elbow, grip) {
-    this._box(parent, 'glove', [0.05, 0.05, 0.09], hand, grip, 0.012);
+    if (grip) this._box(parent, 'glove', [0.05, 0.05, 0.09], hand, grip, 0.012);
     const from = new THREE.Vector3(...hand);
     const dir = new THREE.Vector3(...elbow).sub(from);
     const total = dir.length();
@@ -237,9 +241,30 @@ export class WeaponView {
     gun.add(muzzle);
     this._muzzles.push(muzzle);
     this._flashes.push(this._buildFlash(gun, [0, 0.03, -0.165], 0.085));
-    this._buildArm(gun, [0, -0.078, 0.062], [0.1, -0.2, 0.4], [-14, 0, 0]);
-    this._buildArm(gun, [-0.026, -0.09, 0.05], [-0.2, -0.22, 0.34], [-14, 20, 0]);
+    this._buildPistolHands(gun);
     return gun;
+  }
+
+  /// Two-handed pistol grip: the shooting hand wraps the grip with the index finger along the
+  /// frame, the support hand cups it from the left with both thumbs pointing forward.
+  _buildPistolHands(gun) {
+    const glove = (size, at, rotation = [-14, 0, 0], bevel = 0.008) => this._box(gun, 'glove', size, at, rotation, bevel);
+    // Shooting (right) hand: back of the hand on the right of the grip, fingers around its front,
+    // index finger straight along the frame above the trigger guard, thumb on the left.
+    glove([0.026, 0.088, 0.066], [0.027, -0.062, 0.05]);
+    glove([0.054, 0.07, 0.024], [0.004, -0.07, 0.01]);
+    glove([0.012, 0.013, 0.052], [0.022, -0.026, -0.018], [0, 0, 0], 0.004);
+    glove([0.013, 0.015, 0.05], [-0.023, -0.017, 0.004], [0, -4, 0], 0.005);
+    // Web of the hand high on the backstrap, wrist behind the grip.
+    glove([0.05, 0.06, 0.03], [0.004, -0.045, 0.08], [-20, 0, 0], 0.01);
+    // Support (left) hand: palm over the shooting hand's fingers, fingers wrapped around the
+    // front, thumb forward along the left of the frame.
+    glove([0.028, 0.08, 0.072], [-0.031, -0.066, 0.034]);
+    glove([0.06, 0.06, 0.024], [-0.006, -0.078, -0.01]);
+    glove([0.013, 0.014, 0.06], [-0.024, -0.03, -0.036], [0, 0, 0], 0.005);
+    // Forearms run back from the wrists, the left one wider (both elbows bent slightly outward).
+    this._buildArm(gun, [0.026, -0.092, 0.07], [0.13, -0.27, 0.43], null);
+    this._buildArm(gun, [-0.032, -0.096, 0.056], [-0.19, -0.27, 0.38], null);
   }
 
   /// Where the muzzle appears in the world (where tracers start): since the weapon is drawn with a
@@ -340,9 +365,11 @@ export class WeaponView {
     gun.position.x += Math.cos(this._bobPhase) * 0.006 * bobScale + this._sway.x * 0.2;
     gun.position.y += -Math.abs(Math.sin(this._bobPhase)) * 0.007 * bobScale + this._sway.y * 0.2 - this._land * 0.025 - this._lowered * 0.2;
     gun.position.z += this._recoil.z * 0.02 + sprint * 0.03;
-    let rx = this._recoil.y * 0.03 + this._sway.y * 0.5 - this._lowered * 0.9;
-    let ry = this._recoil.x * 0.012 + this._sway.x * 0.6;
-    let rz = this._sway.x * 0.9 + Math.cos(this._bobPhase) * 0.01 * bobScale;
+    const turn = HIP_TURN[this._shown];
+    const hip = 1 - this.aim;
+    let rx = this._recoil.y * 0.03 + this._sway.y * 0.5 - this._lowered * 0.9 + turn.x * hip;
+    let ry = this._recoil.x * 0.012 + this._sway.x * 0.6 + turn.y * hip;
+    let rz = this._sway.x * 0.9 + Math.cos(this._bobPhase) * 0.01 * bobScale + turn.z * hip;
     const run = sprint * (1 - this.aim);
     rx += -0.18 * run; ry += 0.55 * run; rz += 0.15 * run;
 

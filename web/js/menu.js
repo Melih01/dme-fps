@@ -172,6 +172,8 @@ export class Menu {
       if (s.state === 2) {
         this._signingUp = null;
         Net.entered = true;
+        // The account exists now: a reconnect signs in to it instead of signing up again.
+        this.net.mode = 'login';
         this.say('');
         this.show('home');
       } else if (s.state === 3) {
