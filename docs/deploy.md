@@ -49,10 +49,15 @@ plain HTTP on port 80 for LAN or test machines.
 | `--port`, `--match-ports` | 7777, 7800-7899 | UDP ports |
 | `--browser-only` | off | keep the UDP ports closed in ufw (browsers only) |
 | `--max-clients` | 256 | simultaneous browser connections |
+| `--max-per-ip` | 8 | browser connections per client address (IPv6: per /64); 0 turns it off |
 | `--with-api` | off | PostgreSQL + dme-api: accounts survive restarts, match history, leaderboards |
 | `--api-domain` | | publish the API over HTTPS |
 | `--ssh-port` | 22 | extra ssh options: `DME_SSH_OPTS="-i ~/.ssh/key"` |
 | `--dry-run` | | print the plan only |
+
+The gateway also refuses WebSocket handshakes whose `Origin` names another site (a page elsewhere
+cannot open game connections from its visitors' browsers). Clients that send no `Origin`, such as
+scripts, are not affected by that check; the per-address limit applies to everyone.
 
 ## Operating
 
