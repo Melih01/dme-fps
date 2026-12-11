@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Sunucu paneli</title>
+<style>
+/*
+VOICE   calm control-room readout: numbers first, words short
+IDEA    the instrument rack of a server room: one row of gauges, strip-chart recorders below
+PICTURE live strip charts (CPU, players, memory, network) with a 70% capacity line
+COLOUR  deep graphite ground, phosphor green for healthy, amber for warning, red for down
+TYPE    system UI for text, tabular numerals for every figure; four sizes
+*/
+:root{color-scheme:dark;--bg:#0f1418;--panel:#161d22;--line:#26313a;--ink:#e6edf2;--dim:#8a99a6;--ok:#4cd68a;--warn:#f2b33d;--bad:#ff5a5f;--a:#4cd68a;--b:#58a6ff;--c:#c792ea}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;padding:20px max(4vw,16px) 8px}
+h1{font-size:24px;line-height:1.1;margin:0;font-weight:650}
+#state{color:var(--dim);font-size:14px}
+#state b{font-weight:600}
+.ranges{margin-left:auto;display:flex;gap:6px}
+.ranges button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer;min-height:40px}
+.ranges button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.ranges button:focus-visible{outline:2px solid var(--b);outline-offset:2px}
+main{padding:8px max(4vw,16px) 40px;max-width:1400px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.tile .k{color:var(--dim);font-size:13px}
+.tile .v{font-size:28px;font-weight:650;line-height:1.2;white-space:nowrap}
+.tile .s{color:var(--dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.warn .v{color:var(--warn)}.bad .v{color:var(--bad)}
+.note{margin:14px 0 0;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--dim);font-size:14px}
+.note b{color:var(--ink)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:12px;margin-top:16px}
+.chart{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px 6px}
+.chart h2{font-size:15px;margin:0 0 2px;font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--dim);font-size:13px}
+.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+.fig{position:relative;height:190px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%}
+.fig text{fill:var(--dim);font-size:11px}
+h2.sec{font-size:17px;margin:26px 0 8px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:14px}
+th{color:var(--dim);font-weight:500}
+td.n,th.n{text-align:right;white-space:nowrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;vertical-align:middle}
+footer{color:var(--dim);font-size:13px;margin-top:18px}
+@media(max-width:600px){.tile .v{font-size:23px}.ranges{margin-left:0}.hide-s{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Sunucu paneli</h1>
+  <span id="state">Yükleniyor…</span>
+  <div class="ranges" role="group" aria-label="Zaman aralığı">
+    <button data-r="1h" aria-pressed="true">1 saat</button>
+    <button data-r="24h" aria-pressed="false">24 saat</button>
+    <button data-r="7d" aria-pressed="false">7 gün</button>
+  </div>
+</header>
+<main>
+  <section class="tiles" id="tiles"></section>
+  <p class="note" id="advice"></p>
+  <section class="charts">
+    <div class="chart"><h2>İşlemci</h2><div class="legend"><span><i style="background:var(--a)"></i>Sunucunun tamamı</span><span><i style="background:var(--b)"></i>Oyun sunucusu</span><span><i style="background:var(--warn)"></i>%70 sınırı</span></div><div class="fig"><svg id="c-cpu"></svg></div></div>
+    <div class="chart"><h2>Oyuncular</h2><div class="legend"><span><i style="background:var(--a)"></i>Maçtaki oyuncu</span><span><i style="background:var(--b)"></i>Tarayıcı bağlantısı</span><span><i style="background:var(--c)"></i>Süren maç</span></div><div class="fig"><svg id="c-players"></svg></div></div>
+    <div class="chart"><h2>Bellek</h2><div class="legend"><span><i style="background:var(--a)"></i>Kullanılan bellek</span></div><div class="fig"><svg id="c-mem"></svg></div></div>
+    <div class="chart"><h2>Ağ</h2><div class="legend"><span><i style="background:var(--a)"></i>Gelen</span><span><i style="background:var(--b)"></i>Giden</span></div><div class="fig"><svg id="c-net"></svg></div></div>
+  </section>
+  <h2 class="sec">Servisler</h2>
+  <table id="units"><thead><tr><th>Servis</th><th>Durum</th><th class="n">İşlemci</th><th class="n">Bellek</th><th class="n hide-s">Yeniden başlama</th><th class="hide-s">Başlangıç</th></tr></thead><tbody></tbody></table>
+  <footer>Veriler 10 saniyede bir okunur; 1 saatlik grafik 10 saniyelik, 24 saat ve 7 gün dakikalık noktalardır (oyuncu ve maç sayısında dakikanın en yükseği). Sayfa kendini yeniler.</footer>
+</main>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = (x, d = 0) => x == null || !isFinite(x) ? '–' : Number(x).toLocaleString('tr-TR', {maximumFractionDigits: d, minimumFractionDigits: d});
+const bytes = x => x == null ? '–' : x >= 1073741824 ? fmt(x / 1073741824, 1) + ' GB' : x >= 1048576 ? fmt(x / 1048576, 0) + ' MB' : fmt(x / 1024, 0) + ' KB';
+const rate = x => x == null ? '–' : x >= 1048576 ? fmt(x * 8 / 1048576, 1) + ' Mbit/sn' : fmt(x * 8 / 1024, 0) + ' kbit/sn';
+const dur = s => { s = Math.floor(s || 0); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} gün ${h} sa` : h ? `${h} sa ${m} dk` : `${m} dk`; };
+let range = '1h', hist = null, last = null;
+
+function tile(k, v, s, cls = '') { return `<div class="tile ${cls}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`; }
+
+function renderNow(n) {
+  last = n;
+  $('#title').textContent = (n.title || 'Sunucu') + ' sunucu paneli';
+  document.title = $('#title').textContent;
+  const v = n.v, g = n.game;
+  const units = n.units || [];
+  const down = units.filter(u => u.active !== 'active');
+  $('#state').innerHTML = `<b style="color:${down.length || !n.game_ok ? 'var(--bad)' : 'var(--ok)'}">${down.length ? down.length + ' servis çalışmıyor' : !n.game_ok ? 'Oyun sunucusuna ulaşılamıyor' : 'Her şey çalışıyor'}</b> · ${new Date(n.t * 1000).toLocaleTimeString('tr-TR')} · açık kalma ${dur(n.uptime_s)}`;
+  const cpuCls = v.cpu >= 85 ? 'bad' : v.cpu >= 70 ? 'warn' : '';
+  const memCls = v.mem >= 90 ? 'bad' : v.mem >= 80 ? 'warn' : '';
+  const diskCls = n.disk_pct >= 90 ? 'bad' : n.disk_pct >= 80 ? 'warn' : '';
+  const tickCls = v.tick_p99_ms >= 16.7 ? 'bad' : v.tick_p99_ms >= 8 ? 'warn' : '';
+  $('#tiles').innerHTML = [
+    tile('İşlemci', fmt(v.cpu) + ' %', `${fmt(n.cores)} çekirdek · yük ${fmt(n.load[0], 2)}`, cpuCls),
+    tile('Bellek', fmt(v.mem) + ' %', `${bytes(n.mem_used)} / ${bytes(n.mem_total)}`, memCls),
+    tile('Maçtaki oyuncu', n.game_ok ? fmt(v.players) : '–', n.game_ok ? `${fmt(v.matches)} maç sürüyor` : 'durum okunamadı', n.game_ok ? '' : 'bad'),
+    tile('Tarayıcı bağlantısı', fmt(v.conns), 'menüdekiler dahil'),
+    tile('Oyun sunucusu', n.game_ok ? fmt(v.game_cpu, 1) + ' %' : '–', g ? `işlemci · ${fmt(g.rss_mb)} MB bellek` : ''),
+    tile('Tick süresi (p99)', n.game_ok && v.tick_p99_ms != null ? fmt(v.tick_p99_ms, 2) + ' ms' : '–', g ? `sınır 16,7 ms · ${fmt(v.overruns)} gecikme` : '', tickCls),
+    tile('Ağ', rate((v.rx || 0) + (v.tx || 0)), `gelen ${rate(v.rx)} · giden ${rate(v.tx)}`),
+    tile('Disk', n.disk_pct == null ? '–' : fmt(n.disk_pct) + ' %', n.disk_free == null ? '' : bytes(n.disk_free) + ' boş', diskCls),
+  ].join('');
+  const tb = units.map(u => {
+    const c = u.active === 'active' ? 'var(--ok)' : u.active === 'activating' || u.active === 'reloading' ? 'var(--warn)' : 'var(--bad)';
+    return `<tr><td><span class="dot" style="background:${c}"></span>${esc(u.id.replace(/\.service$/, ''))}</td><td>${esc(u.active)} (${esc(u.sub)})</td><td class="n">${u.cpu == null ? '–' : fmt(u.cpu, 1) + ' %'}</td><td class="n">${bytes(u.mem)}</td><td class="n hide-s">${u.restarts == null ? '–' : fmt(u.restarts)}</td><td class="hide-s">${esc(u.since || '–')}</td></tr>`;
+  }).join('');
+  $('#units tbody').innerHTML = tb || '<tr><td colspan="6">Servis bilgisi yok.</td></tr>';
+  renderAdvice();
+}
+
+function renderAdvice() {
+  const n = last; if (!n) return;
+  let txt = '<b>İkinci sunucu ne zaman?</b> Yoğun saatlerde sunucunun toplam işlemcisi sürekli %70\'in üstünde kalıyorsa ya da tick süresi (p99) 8 ms\'yi geçmeye başladıysa ikinci sunucuyu düşünme zamanıdır.';
+  if (hist && hist.t.length > 5) {
+    const peak = Math.max(0, ...hist.cpu.filter(x => x != null));
+    const pk = Math.max(0, ...hist.players.filter(x => x != null));
+    txt += ` Bu aralıkta en yüksek işlemci %${fmt(peak)}, en yüksek oyuncu ${fmt(pk)}.`;
+  }
+  if (n.v.conns > 0 && n.game_ok && !n.v.matches && n.v.players === 0) txt += ' Şu an tarayıcı bağlantısı var ama süren maç yok: oyuncular menüde ya da sırada.';
+  $('#advice').innerHTML = txt;
+}
+
+function chart(id, series, opts = {}) {
+  const s = document.getElementById(id), W = s.clientWidth, H = s.clientHeight;
+  if (!hist || !W) return;
+  const t = hist.t, padL = 46, padR = 8, padT = 8, padB = 20;
+  const t0 = t[0], t1 = Math.max(t[t.length - 1] || 0, t0 + 1);
+  let max = opts.max || 0;
+  for (const se of series) for (const x of hist[se.k]) if (x != null) max = Math.max(max, se.f ? se.f(x) : x);
+  if (!opts.max) max = opts.int ? Math.max(4, Math.ceil(max * 1.1 / 4) * 4) : max <= 0 ? 1 : niceMax(max * 1.1);
+  const X = tt => padL + (tt - t0) / (t1 - t0) * (W - padL - padR);
+  const Y = v => padT + (1 - v / max) * (H - padT - padB);
+  let out = '';
+  for (let i = 0; i <= 4; i++) { const v = max * i / 4, y = Y(v); out += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end">${esc(opts.label ? opts.label(v) : fmt(v))}</text>`; }
+  const ticks = W < 420 ? 3 : 6;
+  for (let i = 0; i <= ticks; i++) { const tt = t0 + (t1 - t0) * i / ticks, d = new Date(tt * 1000); const lab = range === '7d' ? d.toLocaleDateString('tr-TR', {day: 'numeric', month: 'short'}) : d.toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}); out += `<text x="${X(tt)}" y="${H - 4}" text-anchor="${i === 0 ? 'start' : i === ticks ? 'end' : 'middle'}">${esc(lab)}</text>`; }
+  if (opts.limit != null && opts.limit <= max) out += `<line x1="${padL}" x2="${W - padR}" y1="${Y(opts.limit)}" y2="${Y(opts.limit)}" stroke="var(--warn)" stroke-dasharray="5 4"/>`;
+  const gap = (range === '1h' ? 10 : range === '24h' ? 60 : 600) * 3;
+  for (const se of series) {
+    let d = '', prev = null;
+    hist[se.k].forEach((x, i) => { if (x == null) { prev = null; return; } const v = se.f ? se.f(x) : x; const cmd = prev == null || t[i] - prev > gap ? 'M' : 'L'; d += `${cmd}${X(t[i]).toFixed(1)},${Y(v).toFixed(1)}`; prev = t[i]; });
+    out += `<path d="${d}" fill="none" stroke="${se.c}" stroke-width="1.8" stroke-linejoin="round"/>`;
+  }
+  if (!t.length) out += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">Henüz veri yok</text>`;
+  s.innerHTML = out;
+}
+function niceMax(x) { const p = Math.pow(10, Math.floor(Math.log10(x))); for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= x) return m * p; return 10 * p; }
+
+function drawAll() {
+  chart('c-cpu', [{k: 'cpu', c: 'var(--a)'}, {k: 'game_cpu', c: 'var(--b)'}], {max: 100, limit: 70, label: v => fmt(v) + '%'});
+  chart('c-players', [{k: 'players', c: 'var(--a)'}, {k: 'conns', c: 'var(--b)'}, {k: 'matches', c: 'var(--c)'}], {int: true});
+  chart('c-mem', [{k: 'mem', c: 'var(--a)'}], {max: 100, label: v => fmt(v) + '%'});
+  chart('c-net', [{k: 'rx', c: 'var(--a)', f: x => x * 8 / 1024}, {k: 'tx', c: 'var(--b)', f: x => x * 8 / 1024}], {label: v => v >= 1024 ? fmt(v / 1024, 1) + 'M' : fmt(v, v < 10 ? 1 : 0) + 'k'});
+}
+
+async function load() {
+  try {
+    const [n, h] = await Promise.all([fetch('api/now', {cache: 'no-store'}), fetch('api/history?range=' + range, {cache: 'no-store'})]);
+    if (!n.ok || !h.ok) throw new Error('HTTP ' + n.status);
+    hist = await h.json();
+    const now = await n.json();
+    if (now.t) renderNow(now); else $('#state').textContent = 'İlk ölçüm bekleniyor…';
+    drawAll();
+  } catch (e) {
+    $('#state').innerHTML = `<b style="color:var(--bad)">Panel verisi alınamadı</b> (${esc(e.message)})`;
+  }
+}
+
+document.querySelectorAll('.ranges button').forEach(b => b.addEventListener('click', () => {
+  range = b.dataset.r;
+  document.querySelectorAll('.ranges button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  load();
+}));
+const ro = new ResizeObserver(() => drawAll());
+document.querySelectorAll('.fig svg').forEach(s => ro.observe(s));
+load();
+setInterval(load, 10000);
+}
+</script>
+</body>
+</html>
