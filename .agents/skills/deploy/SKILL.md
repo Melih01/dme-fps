@@ -19,7 +19,10 @@ description: Deploy or update Skirmish (game server, browser gateway, web client
      `ssh-copy-id <host>`; never ask for or type a password.
    - With `--domain`, its DNS A record must point to the host (`dig +short <domain>`).
 
-3. **Deploy**: `bash deploy/deploy.sh --host <host> [options]`. Run it in the background or with
+3. **Deploy**: `bash deploy/deploy.sh --host <host> [options]`. If the host already runs DME
+   games in the shared layout (units `dme@skirmish`, `dme-gateway@skirmish`, binaries in `/opt/dme`;
+   check with `ssh <host> systemctl list-units 'dme*'`), use
+   `bash deploy/update-shared-host.sh --host <host> --site <domain>` instead (see docs/deploy.md). Run it in the background or with
    a long timeout: the first build on a fresh host takes 5-15 minutes. Use `--dry-run` first if
    the user asked to preview.
 
