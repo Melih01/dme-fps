@@ -235,11 +235,22 @@ struct Unit {
 }
 
 fn systemctl(args: &[&str]) -> String {
-    std::process::Command::new("systemctl")
-        .args(args)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match std::process::Command::new("systemctl").args(args).output() {
+        Ok(o) => {
+            if !o.status.success() && !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                // Reported once: e.g. under DynamicUser=yes systemctl cannot reach systemd.
+                eprintln!("systemctl {} failed: {}", args[0], String::from_utf8_lossy(&o.stderr).trim());
+            }
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        }
+        Err(e) => {
+            if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("cannot run systemctl: {e}");
+            }
+            String::new()
+        }
+    }
 }
 
 /// Reads the units matching `patterns`; CPU % from the difference to `prev` over `wall` seconds.

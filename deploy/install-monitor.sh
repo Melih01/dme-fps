@@ -8,10 +8,15 @@
 # Works with both layouts (deploy/deploy.sh and the older shared layout that
 # deploy/update-shared-host.sh updates). It does NOT restart the game: running matches go on.
 #
+# With --no-public the collector is installed but Caddy is not touched (and an earlier /panel/ is
+# removed): reach it privately instead, e.g. from another machine on a VPN with
+#   ssh -N -L <vpn-ip>:7790:127.0.0.1:7790 root@203.0.113.10
+# and open http://<vpn-ip>:7790/ (docs/server-panel.md).
+#
 # What it changes on the host (and only this):
 #   - /opt/dme/<instance>-monitor, the collector (crates/monitor), built on the host;
-#   - /etc/systemd/system/<instance>-monitor.service, which runs it as an unprivileged dynamic
-#     user listening on 127.0.0.1 only, history in /var/lib/<instance>-monitor;
+#   - /etc/systemd/system/<instance>-monitor.service, which runs it as the unprivileged
+#     dme user (or nobody) listening on 127.0.0.1 only, history in /var/lib/<instance>-monitor;
 #   - /etc/caddy/<instance>-panel.inc (password + proxy to the collector) and one `import` line
 #     for it inside the site's block in the Caddy file that serves <site>; Caddy is reloaded
 #     (not restarted) after `caddy validate`, and the old site file is restored if that fails.
@@ -27,12 +32,13 @@
 #   --instance skirmish  Instance name (unit dme@<instance> or skirmish-server, env file).
 #   --user panel         User name for the panel login.
 #   --port 7790          Local port of the collector.
+#   --no-public          No /panel/ in Caddy (removes an earlier one); the collector only.
 #   --dry-run            Check the host and print the plan; change nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export COPYFILE_DISABLE=1
 
-HOST="" SITE="" SSH_PORT="" INSTANCE=skirmish PANEL_USER=panel PORT=7790 DRY_RUN=0
+HOST="" SITE="" SSH_PORT="" INSTANCE=skirmish PANEL_USER=panel PORT=7790 DRY_RUN=0 PUBLIC=1
 die() { echo "error: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -42,8 +48,9 @@ while [ $# -gt 0 ]; do
     --instance) INSTANCE="$2"; shift 2 ;;
     --user) PANEL_USER="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
+    --no-public) PUBLIC=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
-    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
@@ -79,7 +86,7 @@ fi
 [[ "$PW" =~ ^[[:print:]]+$ ]] && [ ${#PW} -ge 10 ] || die "the panel password must be at least 10 printable characters"
 
 # Saved before anything changes on the host, so a failed run never leaves an unknown password.
-if [ "$NEW_PW" = 1 ] && [ "$DRY_RUN" = 0 ]; then
+if [ "$NEW_PW" = 1 ] && [ "$DRY_RUN" = 0 ] && [ "$PUBLIC" = 1 ]; then
   mkdir -p deploy/out
   (umask 077; printf 'url: https://%s/panel/\nuser: %s\npassword: %s\n' "$SITE" "$PANEL_USER" "$PW" > "$PW_FILE")
 fi
@@ -94,7 +101,7 @@ tar -czf "$STAGE/monitor.tar.gz" -C "$STAGE/src/crates" monitor
 
 # Everything the remote part needs, on its standard input: settings, then the script.
 {
-  printf 'INSTANCE=%q SITE=%q PANEL_USER=%q PORT=%q DRY_RUN=%q\n' "$INSTANCE" "$SITE" "$PANEL_USER" "$PORT" "$DRY_RUN"
+  printf 'INSTANCE=%q SITE=%q PANEL_USER=%q PORT=%q DRY_RUN=%q PUBLIC=%q\n' "$INSTANCE" "$SITE" "$PANEL_USER" "$PORT" "$DRY_RUN" "$PUBLIC"
   printf 'PW=%q\n' "$PW"
   printf 'SRC_B64=%q\n' "$(base64 < "$STAGE/monitor.tar.gz" | tr -d '\n')"
   cat <<'REMOTE'
@@ -145,7 +152,11 @@ fi
 # "v2.10.2 h1:..." from caddyserver.com builds, "2.6.2" from Debian's package.
 CADDY_VERSION="$(caddy version 2>/dev/null | grep -oE '^v?2\.[0-9]+' | head -1 | cut -d. -f2 || true)"
 AUTH=basic_auth; [ "${CADDY_VERSION:-0}" -lt 8 ] && AUTH=basicauth
-echo "Plan: build the collector, run $INSTANCE-monitor on 127.0.0.1:$PORT, serve https://$SITE/panel/ behind a password (user $PANEL_USER)."
+if [ "$PUBLIC" = 1 ]; then
+  echo "Plan: build the collector, run $INSTANCE-monitor on 127.0.0.1:$PORT, serve https://$SITE/panel/ behind a password (user $PANEL_USER)."
+else
+  echo "Plan: build the collector, run $INSTANCE-monitor on 127.0.0.1:$PORT only; no /panel/ in Caddy."
+fi
 [ "$DRY_RUN" = 1 ] && exit 0
 
 if [ -f /root/.cargo/env ]; then . /root/.cargo/env
@@ -162,6 +173,11 @@ mv "/opt/dme/$INSTANCE-monitor.new" "/opt/dme/$INSTANCE-monitor"
 
 step "installing $INSTANCE-monitor.service"
 TITLE="$(printf '%s' "$INSTANCE" | sed 's/^./\U&/')"
+# A static user: with DynamicUser=yes, systemctl cannot reach systemd over D-Bus (the service list
+# would stay empty). The shared layout's dme user, otherwise nobody.
+if id -u dme >/dev/null 2>&1; then RUN_AS="User=dme
+Group=dme"; else RUN_AS="User=nobody
+Group=nogroup"; fi
 STATUS_ARG=""; [ -n "$STATUS_PORT" ] && STATUS_ARG="--status http://127.0.0.1:$STATUS_PORT/status"
 cat > "/etc/systemd/system/$INSTANCE-monitor.service" <<UNIT
 # Written by deploy/install-monitor.sh (dme-fps): data for the server panel. Read-only.
@@ -171,7 +187,7 @@ After=network.target
 
 [Service]
 ExecStart=/opt/dme/$INSTANCE-monitor --listen 127.0.0.1:$PORT $STATUS_ARG --gateway-port ${GW_PORT:-0} --units "dme@*.service dme-gateway@*.service dme-api*.service skirmish*.service caddy.service" --state /var/lib/$INSTANCE-monitor/history.tsv --title $TITLE
-DynamicUser=yes
+$RUN_AS
 StateDirectory=$INSTANCE-monitor
 Restart=always
 RestartSec=5
@@ -197,10 +213,21 @@ if [ "$ok" != 1 ]; then
   fail "the collector did not start; Caddy was not changed"
 fi
 
+INC="/etc/caddy/$INSTANCE-panel.inc"
+if [ "$PUBLIC" = 0 ]; then
+  if grep -qF "import $INC" "$SITE_FILE"; then
+    step "removing /panel/ from the Caddy site"
+    cp -p "$SITE_FILE" "$SITE_FILE.panel.bak"
+    grep -vF "import $INC" "$SITE_FILE.panel.bak" > "$SITE_FILE.new" && cat "$SITE_FILE.new" > "$SITE_FILE" && rm -f "$SITE_FILE.new"
+    if caddy validate --config "$CADDY_MAIN" --adapter caddyfile >/dev/null 2>&1 && systemctl reload caddy; then rm -f "$INC"
+    else cat "$SITE_FILE.panel.bak" > "$SITE_FILE"; fail "caddy validate failed; the site file was restored"; fi
+  fi
+  echo "  - ok (collector on 127.0.0.1:$PORT only)"
+  exit 0
+fi
 step "adding /panel/ to the Caddy site (password protected)"
 HASH="$(printf '%s\n' "$PW" | caddy hash-password 2>/dev/null | tail -1)"
 case "$HASH" in \$2*) ;; *) fail "caddy hash-password failed";; esac
-INC="/etc/caddy/$INSTANCE-panel.inc"
 INC_OLD=""; [ -f "$INC" ] && INC_OLD="$(cat "$INC")"
 cat > "$INC" <<CADDY
 # Written by deploy/install-monitor.sh (dme-fps): server panel behind a password.
@@ -248,4 +275,5 @@ REMOTE
 } | "${SSH[@]}" $SUDO bash -s
 
 [ "$DRY_RUN" = 1 ] && exit 0
+[ "$PUBLIC" = 0 ] && { echo "Collector installed on $HOST (127.0.0.1:$PORT); reach it through an SSH tunnel."; exit 0; }
 echo "Panel: https://$SITE/panel/ (user $PANEL_USER; password in ${PANEL_PASSWORD:+the PANEL_PASSWORD you gave}${PANEL_PASSWORD:-$PW_FILE})."

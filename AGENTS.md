@@ -19,7 +19,7 @@ changing code or deploying.
 | `web/` | Browser client (Three.js in `web/vendor`, no build tools). |
 | `scripts/run-local.sh` | Runs everything locally. |
 | `deploy/deploy.sh` | Deploys to a Debian/Ubuntu host over SSH (server, gateway, web client, HTTPS). |
-| `deploy/install-monitor.sh` | Installs the password-protected server panel at `https://<site>/panel/` (does not restart the game). |
+| `deploy/install-monitor.sh` | Installs the server panel collector; optionally a password-protected `https://<site>/panel/` (docs/server-panel.md). |
 | `deploy/update-shared-host.sh` | Updates Skirmish on a host that runs other DME games in the older shared layout. |
 
 ## Commands
@@ -65,8 +65,9 @@ The `deploy` skill (`.claude/skills/deploy`, `.agents/skills/deploy`) covers it.
 deploy/deploy.sh --host root@203.0.113.10 [--domain play.example.com] [--players 4] [--with-api]
 ```
 
-- Server panel: `deploy/install-monitor.sh --host root@203.0.113.10 --site play.example.com`. The
-  password is saved in `deploy/out/<site>-panel.txt`; re-running keeps it.
+- Server panel: `deploy/install-monitor.sh --host root@203.0.113.10 --site play.example.com --no-public`
+  installs the collector only (reach it over an SSH tunnel, docs/server-panel.md); without
+  `--no-public` it also serves a password-protected `/panel/` (password in `deploy/out/`).
 - Requires SSH key login to the host (root or passwordless sudo). Never ask for or type passwords.
 - Re-running is safe and keeps the server identity. Never delete `/var/lib/skirmish/srv.key.der`
   on the host: native clients trust its certificate.
