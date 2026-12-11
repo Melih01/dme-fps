@@ -23,6 +23,7 @@
 #   --browser-only            Do not open the UDP ports in ufw: only browsers (through the
 #                             gateway) can play; native clients cannot.
 #   --max-clients 256         Maximum simultaneous browser connections.
+#   --max-per-ip 8            Maximum browser connections per client address (0: no limit).
 #   --status-port 8090        Metrics endpoint (HTTP, localhost only). Read it over SSH.
 #   --with-api                Also install PostgreSQL and dme-api (persistent guest accounts,
 #                             friends, match history, leaderboards).
@@ -39,7 +40,7 @@ export COPYFILE_DISABLE=1  # no macOS metadata files in archives
 
 NAME=skirmish
 HOST="" SSH_PORT="" DOMAIN="" HTTP_ONLY=0 PORT=7777 MATCH_PORTS=7800-7899 PLAYERS=4 MIN_PLAYERS=2
-FILL_WAIT=8 BROWSER_ONLY=0 MAX_CLIENTS=256 STATUS_PORT=8090 WITH_API=0 API_DOMAIN="" DRY_RUN=0
+FILL_WAIT=8 BROWSER_ONLY=0 MAX_CLIENTS=256 MAX_PER_IP=8 STATUS_PORT=8090 WITH_API=0 API_DOMAIN="" DRY_RUN=0
 
 die() { echo "deploy: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
@@ -55,11 +56,12 @@ while [ $# -gt 0 ]; do
     --match-ports) MATCH_PORTS="$2"; shift 2 ;;
     --browser-only) BROWSER_ONLY=1; shift ;;
     --max-clients) MAX_CLIENTS="$2"; shift 2 ;;
+    --max-per-ip) MAX_PER_IP="$2"; shift 2 ;;
     --status-port) STATUS_PORT="$2"; shift 2 ;;
     --with-api) WITH_API=1; shift ;;
     --api-domain) API_DOMAIN="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
-    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
     *) die "unknown option $1 (see --help)" ;;
   esac
 done
@@ -67,7 +69,7 @@ done
 [[ "$MATCH_PORTS" =~ ^[0-9]+-[0-9]+$ ]] || die "--match-ports must look like 7800-7899"
 [ -z "$API_DOMAIN" ] || [ "$WITH_API" = 1 ] || die "--api-domain requires --with-api"
 [ -z "$DOMAIN" ] || [ "$HTTP_ONLY" = 0 ] || die "--domain and --http-only exclude each other"
-for n in "$PORT" "$PLAYERS" "$MIN_PLAYERS" "$FILL_WAIT" "$MAX_CLIENTS" "$STATUS_PORT"; do
+for n in "$PORT" "$PLAYERS" "$MIN_PLAYERS" "$FILL_WAIT" "$MAX_CLIENTS" "$MAX_PER_IP" "$STATUS_PORT"; do
   [[ "$n" =~ ^[0-9]+$ ]] || die "numeric option expected, got '$n'"
 done
 [ "$MIN_PLAYERS" -le "$PLAYERS" ] || die "--min-players must not exceed --players"
@@ -125,10 +127,11 @@ VERSION="$(git rev-parse --short HEAD 2>/dev/null || echo local)-$(date +%s)"
 echo "Building and installing on $HOST (the first build takes several minutes)..."
 "${SSH[@]}" $SUDO bash -s -- "$NAME" "$PORT" "$MATCH_PORTS" "$PLAYERS" "$MIN_PLAYERS" "$FILL_WAIT" \
   "$STATUS_PORT" "$WITH_API" "${API_DOMAIN:-none}" "${DOMAIN:-auto}" "$HTTP_ONLY" "$BROWSER_ONLY" \
-  "$MAX_CLIENTS" "$VERSION" <<'REMOTE'
+  "$MAX_CLIENTS" "$VERSION" "$MAX_PER_IP" <<'REMOTE'
 set -euo pipefail
 NAME=$1 PORT=$2 MATCH_PORTS=$3 PLAYERS=$4 MIN_PLAYERS=$5 FILL_WAIT=$6 STATUS_PORT=$7 WITH_API=$8
 API_DOMAIN=$9 DOMAIN=${10} HTTP_ONLY=${11} BROWSER_ONLY=${12} MAX_CLIENTS=${13} VERSION=${14}
+MAX_PER_IP=${15}
 step() { echo "  - $*"; }
 command -v apt-get >/dev/null || { echo "only Debian/Ubuntu hosts are supported" >&2; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
@@ -254,7 +257,7 @@ Wants=network-online.target
 User=$NAME
 WorkingDirectory=/var/lib/$NAME
 ExecStartPre=/usr/bin/timeout 60 /bin/sh -c 'until [ -f /var/lib/$NAME/srv.cert.der ]; do sleep 1; done'
-ExecStart=/opt/$NAME/bin/web-gateway --cert /var/lib/$NAME/srv.cert.der --lobby 127.0.0.1:$PORT --listen 127.0.0.1:7781 --max-clients $MAX_CLIENTS
+ExecStart=/opt/$NAME/bin/web-gateway --cert /var/lib/$NAME/srv.cert.der --lobby 127.0.0.1:$PORT --listen 127.0.0.1:7781 --max-clients $MAX_CLIENTS --max-per-ip $MAX_PER_IP
 Restart=always
 RestartSec=2
 LimitNOFILE=65536

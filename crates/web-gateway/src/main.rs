@@ -1,7 +1,8 @@
 //! Browser gateway: connects browser clients (WebSocket) to the lobby and match servers (QUIC).
 //!
 //! Usage: web-gateway --cert srv.cert.der [--lobby 127.0.0.1:7777] [--listen 127.0.0.1:7781]
-//!                    [--max-clients 64] [--web web]
+//!                    [--max-clients 64] [--max-per-ip 8] [--allow-origin https://a.example]
+//!                    [--web web]
 //!
 //! `--lobby` defaults to a server on the same machine; a host name is resolved at startup (IPv4
 //! preferred). With `--web <dir>` the gateway also serves the browser client's files over plain
@@ -36,6 +37,15 @@
 //! then flow over the same QUIC connection again and the match server sees no change of address.
 //! A connection that sends nothing for `IDLE_TIMEOUT` is closed (half-open TCP connections).
 //!
+//! Admission: at most `--max-clients` connections in total and `--max-per-ip` per client address
+//! (0 turns the per-address limit off). IPv6 clients are counted per /64, the block a single
+//! home or phone usually gets. Behind a proxy on the same machine (the peer is a loopback
+//! address) the client address is the last entry of `X-Forwarded-For`, which Caddy sets. A
+//! browser connecting from a page on another site is refused: the `Origin` header, when present,
+//! must name the host the request was sent to (`Host`) or one of the `--allow-origin` values
+//! (comma-separated, for a client served from elsewhere, e.g. `?gateway=`). Refused handshakes
+//! get HTTP 429 (address limit) or 403 (origin); the browser retries with its usual backoff.
+//!
 //! Encryption: the gateway listens for plain WebSocket; when exposing it to the internet, put a
 //! TLS-terminating proxy (Caddy, nginx) in front and have the gateway listen only on the loopback
 //! interface (`127.0.0.1`). Guest keys and tickets pass through this connection, so it must not be
@@ -47,12 +57,13 @@ use sim_platform::{Assignment, InputKind};
 use sim_net::Transport;
 use sim_quic::QuicClient;
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::{Message, WebSocket};
 
 fn arg(name: &str) -> Option<String> {
@@ -360,10 +371,97 @@ fn serve_file(mut stream: TcpStream, head: &str, root: &Path) {
     let _ = stream.write_all(&response);
 }
 
+/// Who may open a WebSocket: the per-address limit and the allowed page origins.
+struct Gate {
+    max_per_ip: usize,
+    /// Extra allowed origins (`--allow-origin`), lowercase, without a trailing slash.
+    origins: Vec<String>,
+    per_ip: Mutex<BTreeMap<IpAddr, usize>>,
+}
+
+/// One admitted connection; frees its address's place when dropped.
+struct Slot {
+    gate: Arc<Gate>,
+    key: IpAddr,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut per_ip = self.gate.per_ip.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = per_ip.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                per_ip.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// The address the limit counts: IPv4 as is, IPv6 cut to its /64 (IPv4-mapped IPv6 as IPv4).
+fn address_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::from([s[0], s[1], s[2], s[3], 0, 0, 0, 0])
+        }
+        v4 => v4,
+    }
+}
+
+/// The client's address: the peer, or, when the peer is a proxy on this machine, the last
+/// `X-Forwarded-For` entry (the one that proxy added itself).
+fn client_address(peer: IpAddr, request: &Request) -> IpAddr {
+    if !peer.is_loopback() {
+        return peer;
+    }
+    request
+        .headers()
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .last()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(peer)
+}
+
+impl Gate {
+    /// No `Origin` (not a browser) is let through; a browser page must come from this site.
+    fn origin_allowed(&self, request: &Request) -> bool {
+        let Some(origin) = request.headers().get("origin") else { return true };
+        let origin = origin.to_str().unwrap_or("").trim_end_matches('/').to_ascii_lowercase();
+        if self.origins.contains(&origin) {
+            return true;
+        }
+        let host = request.headers().get("host").and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
+        match (origin.split_once("://"), host) {
+            (Some((_, origin_host)), Some(host)) => origin_host == host,
+            _ => false,
+        }
+    }
+
+    fn admit(self: &Arc<Self>, address: IpAddr) -> Option<Slot> {
+        let key = address_key(address);
+        let mut per_ip = self.per_ip.lock().unwrap_or_else(|e| e.into_inner());
+        let n = per_ip.entry(key).or_insert(0);
+        if self.max_per_ip > 0 && *n >= self.max_per_ip {
+            return None;
+        }
+        *n += 1;
+        Some(Slot { gate: self.clone(), key })
+    }
+}
+
+fn refuse(status: u16, text: &str) -> ErrorResponse {
+    let mut response = ErrorResponse::new(Some(text.to_string()));
+    *response.status_mut() = tungstenite::http::StatusCode::from_u16(status).unwrap_or_default();
+    response
+}
+
 /// Session ids (one per WebSocket connection).
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
-fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: Option<Arc<PathBuf>>, relays: Relays) {
+fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: Option<Arc<PathBuf>>, relays: Relays, gate: Arc<Gate>) {
     let _ = stream.set_nodelay(true);
     // The handshake runs in blocking mode with a timeout; everything after is non-blocking.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -374,7 +472,18 @@ fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: O
             return;
         }
     }
-    let Ok(mut socket) = tungstenite::accept(stream) else { return };
+    let Ok(peer) = stream.peer_addr() else { return };
+    // Held until this function returns: the connection counts against its address meanwhile.
+    let mut slot = None;
+    let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        if !gate.origin_allowed(request) {
+            return Err(refuse(403, "origin not allowed"));
+        }
+        slot = Some(gate.admit(client_address(peer.ip(), request)).ok_or_else(|| refuse(429, "too many connections from this address"))?);
+        Ok(response)
+    };
+    let Ok(mut socket) = tungstenite::accept_hdr(stream, check) else { return };
+    let _slot = slot;
     if socket.get_ref().set_nonblocking(true).is_err() {
         return;
     }
@@ -465,9 +574,14 @@ fn main() -> std::io::Result<()> {
     let certificate = Arc::new(std::fs::read(&cert_path)?);
     let listen = arg("--listen").unwrap_or_else(|| "127.0.0.1:7781".into());
     let max_clients: usize = arg("--max-clients").and_then(|v| v.parse().ok()).unwrap_or(64);
+    let max_per_ip: usize = arg("--max-per-ip").and_then(|v| v.parse().ok()).unwrap_or(8);
+    let origins = arg("--allow-origin")
+        .map(|list| list.split(',').map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase()).filter(|o| !o.is_empty()).collect())
+        .unwrap_or_default();
+    let gate = Arc::new(Gate { max_per_ip, origins, per_ip: Mutex::default() });
     let web = arg("--web").map(|dir| Arc::new(PathBuf::from(dir)));
     let listener = TcpListener::bind(&listen)?;
-    println!("web-gateway listening for WebSocket on {listen}; lobby {lobby}; at most {max_clients} connections");
+    println!("web-gateway listening for WebSocket on {listen}; lobby {lobby}; at most {max_clients} connections, {max_per_ip} per address");
     let active = Arc::new(AtomicUsize::new(0));
     let relays: Relays = Arc::default();
     for stream in listener.incoming() {
@@ -479,11 +593,68 @@ fn main() -> std::io::Result<()> {
         let web = web.clone();
         let active = active.clone();
         let relays = relays.clone();
+        let gate = gate.clone();
         active.fetch_add(1, Ordering::Relaxed);
         std::thread::spawn(move || {
-            serve(stream, lobby, certificate, web, relays);
+            serve(stream, lobby, certificate, web, relays, gate);
             active.fetch_sub(1, Ordering::Relaxed);
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(headers: &[(&str, &str)]) -> Request {
+        let mut builder = Request::builder().uri("/ws");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(()).unwrap()
+    }
+
+    fn gate(max_per_ip: usize, origins: &[&str]) -> Arc<Gate> {
+        Arc::new(Gate { max_per_ip, origins: origins.iter().map(|o| o.to_string()).collect(), per_ip: Mutex::default() })
+    }
+
+    #[test]
+    fn origin_must_match_host_or_list() {
+        let g = gate(8, &["https://other.example"]);
+        assert!(g.origin_allowed(&request(&[("host", "play.example")])));
+        assert!(g.origin_allowed(&request(&[("host", "play.example"), ("origin", "https://play.example")])));
+        assert!(g.origin_allowed(&request(&[("host", "127.0.0.1:8080"), ("origin", "http://127.0.0.1:8080")])));
+        assert!(g.origin_allowed(&request(&[("host", "play.example"), ("origin", "https://Other.example/")])));
+        assert!(!g.origin_allowed(&request(&[("host", "play.example"), ("origin", "https://evil.example")])));
+        assert!(!g.origin_allowed(&request(&[("host", "play.example"), ("origin", "null")])));
+        assert!(!g.origin_allowed(&request(&[("origin", "https://play.example")])));
+    }
+
+    #[test]
+    fn forwarded_address_only_from_local_proxy() {
+        let r = request(&[("x-forwarded-for", "10.0.0.1, 203.0.113.7")]);
+        let local: IpAddr = "127.0.0.1".parse().unwrap();
+        let remote: IpAddr = "198.51.100.2".parse().unwrap();
+        assert_eq!(client_address(local, &r), "203.0.113.7".parse::<IpAddr>().unwrap());
+        assert_eq!(client_address(remote, &r), remote);
+        assert_eq!(client_address(local, &request(&[])), local);
+    }
+
+    #[test]
+    fn per_address_limit_and_release() {
+        let g = gate(2, &[]);
+        let a: IpAddr = "203.0.113.7".parse().unwrap();
+        let first = g.admit(a).unwrap();
+        let _second = g.admit(a).unwrap();
+        assert!(g.admit(a).is_none());
+        assert!(g.admit("203.0.113.8".parse().unwrap()).is_some());
+        // The same IPv6 /64 counts as one address.
+        let _v6 = g.admit("2001:db8::1".parse().unwrap()).unwrap();
+        let _v6b = g.admit("2001:db8::2".parse().unwrap()).unwrap();
+        assert!(g.admit("2001:db8::3".parse().unwrap()).is_none());
+        drop(first);
+        assert!(g.admit(a).is_some());
+        assert!(gate(0, &[]).admit(a).is_some());
+    }
 }
