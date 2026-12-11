@@ -121,9 +121,17 @@ echo "  Caddy site: $SITE_FILE"
 UNITS_TEXT="$(systemctl cat "dme@$INSTANCE" "dme-gateway@$INSTANCE" skirmish-server skirmish-gateway web-gateway 2>/dev/null || true)"
 ENV_TEXT="$(cat "/etc/dme/$INSTANCE.env" /etc/skirmish/*.env /etc/default/skirmish* 2>/dev/null || true)"
 STATUS_PORT="$(printf '%s\n%s\n' "$UNITS_TEXT" "$ENV_TEXT" | grep -o -- '--status-port[ =][0-9]*' | grep -o '[0-9]*$' | head -1 || true)"
-GW_PORT="$(printf '%s\n%s\n' "$UNITS_TEXT" "$ENV_TEXT" | grep -o -- '--listen[ =][^ ]*:[0-9]*' | grep -o '[0-9]*$' | head -1 || true)"
-if [ -z "$GW_PORT" ] && command -v ss >/dev/null; then
-  GW_PORT="$(ss -Hltnp 2>/dev/null | grep -E 'web-gate|gateway' | awk '{print $4}' | grep -o '[0-9]*$' | head -1 || true)"
+# The gateway's port: what its running process listens on, else its --listen option.
+GW_PORT=""
+for unit in "dme-gateway@$INSTANCE" "$INSTANCE-gateway"; do
+  PID="$(systemctl show -p MainPID --value "$unit" 2>/dev/null || true)"
+  if [ -n "$PID" ] && [ "$PID" != 0 ] && command -v ss >/dev/null; then
+    GW_PORT="$(ss -Hltnp 2>/dev/null | grep "pid=$PID," | awk '{print $4}' | grep -o '[0-9]*$' | head -1 || true)"
+  fi
+  [ -n "$GW_PORT" ] && break
+done
+if [ -z "$GW_PORT" ]; then
+  GW_PORT="$(systemctl cat "dme-gateway@$INSTANCE" "$INSTANCE-gateway" 2>/dev/null | grep '^ExecStart=' | grep -o -- '--listen[ =][^ ]*:[0-9]*' | grep -o '[0-9]*$' | tail -1 || true)"
 fi
 if [ -n "$STATUS_PORT" ] && curl -fsS -m 3 "http://127.0.0.1:$STATUS_PORT/status" >/dev/null 2>&1; then
   echo "  game status page: 127.0.0.1:$STATUS_PORT"
@@ -134,7 +142,8 @@ echo "  browser gateway port: ${GW_PORT:-unknown}"
 if ss -Hltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$PORT\$" && ! systemctl is-active --quiet "$INSTANCE-monitor"; then
   fail "port $PORT is already in use (choose another with --port)"
 fi
-CADDY_VERSION="$(caddy version 2>/dev/null | grep -o 'v2\.[0-9]*' | head -1 | cut -d. -f2)"
+# "v2.10.2 h1:..." from caddyserver.com builds, "2.6.2" from Debian's package.
+CADDY_VERSION="$(caddy version 2>/dev/null | grep -oE '^v?2\.[0-9]+' | head -1 | cut -d. -f2 || true)"
 AUTH=basic_auth; [ "${CADDY_VERSION:-0}" -lt 8 ] && AUTH=basicauth
 echo "Plan: build the collector, run $INSTANCE-monitor on 127.0.0.1:$PORT, serve https://$SITE/panel/ behind a password (user $PANEL_USER)."
 [ "$DRY_RUN" = 1 ] && exit 0
