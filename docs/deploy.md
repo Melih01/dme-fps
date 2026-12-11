@@ -59,6 +59,23 @@ The gateway also refuses WebSocket handshakes whose `Origin` names another site 
 cannot open game connections from its visitors' browsers). Clients that send no `Origin`, such as
 scripts, are not affected by that check; the per-address limit applies to everyone.
 
+## Hosts that already run other DME games
+
+Some hosts run several DME games in an older shared layout: binaries in `/opt/dme`, units
+`dme@<game>` and `dme-gateway@<game>`, settings in `/etc/dme/<game>.env`, a Caddy site in its own
+file. `deploy.sh` would install a second lobby, gateway and site next to those and clash with
+them (ports, duplicate Caddy site). Update Skirmish there with:
+
+```sh
+bash deploy/update-shared-host.sh --host root@203.0.113.10 --site play.example.com [--dry-run]
+```
+
+It builds on the host and replaces only Skirmish's lobby binary, its web client and a gateway
+binary of its own (wired in with a systemd drop-in, so other games' gateways keep theirs), then
+restarts `dme@skirmish` and `dme-gateway@skirmish`. Units' settings, `/etc/dme`, Caddy, the
+firewall, dme-api and the server identity are left as they are. If a service does not come back,
+the previous version is restored; it also stays on disk as `.bak`.
+
 ## Operating
 
 ```sh

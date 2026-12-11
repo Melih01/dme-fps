@@ -18,6 +18,7 @@ changing code or deploying.
 | `web/` | Browser client (Three.js in `web/vendor`, no build tools). |
 | `scripts/run-local.sh` | Runs everything locally. |
 | `deploy/deploy.sh` | Deploys to a Debian/Ubuntu host over SSH (server, gateway, web client, HTTPS). |
+| `deploy/update-shared-host.sh` | Updates Skirmish on a host that runs other DME games in the older shared layout. |
 
 ## Commands
 
