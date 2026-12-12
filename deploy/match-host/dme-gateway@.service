@@ -1,0 +1,23 @@
+[Unit]
+Description=DME %i tarayıcı geçidi (WebSocket; lobi VPS, maçlar bu makinede)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dme
+Group=dme
+WorkingDirectory=/var/lib/dme
+EnvironmentFile=/etc/dme/%i-gateway.env
+# Yalnızca yerel arayüzü dinler; dışarıya Caddy (TLS) üzerinden açılır.
+ExecStart=/opt/dme/web-gateway --lobby ${LOBBY} --cert /var/lib/dme/srv.cert.der --listen 127.0.0.1:${LISTEN_PORT}
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+[Unit]
+Description=DME %i maç sunucusu (lobi: VPS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dme
+Group=dme
+WorkingDirectory=/var/lib/dme
+EnvironmentFile=/etc/dme/%i-match.env
+# Lobiye kendisi bağlanıp kayıt olur. Boşaltmak için: touch /var/lib/dme/%i.drain
+ExecStart=/opt/dme/%i-server --match-host --identity srv --lobby-control ${LOBBY_CONTROL} --match-ports ${MATCH_PORTS} --public-ip ${PUBLIC_IP} --name ${NAME} --drain-file /var/lib/dme/%i.drain --status-port ${STATUS_PORT} --metrics-log /var/lib/dme/metrics-%i.jsonl
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+NoNewPrivileges=true
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/dme
+
+[Install]
+WantedBy=multi-user.target
