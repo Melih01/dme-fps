@@ -48,6 +48,11 @@ th{color:var(--dim);font-weight:500}
 td.n,th.n{text-align:right;white-space:nowrap}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;vertical-align:middle}
 footer{color:var(--dim);font-size:13px;margin-top:18px}
+.lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px;margin-top:12px}
+.lists h3{font-size:14px;margin:0 0 6px;font-weight:600;color:var(--dim)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+.sev .v{color:var(--warn)}
+.chart .fig.bars{height:170px}
 @media(max-width:600px){.tile .v{font-size:23px}.ranges{margin-left:0}.hide-s{display:none}}
 </style>
 </head>
@@ -70,6 +75,16 @@ footer{color:var(--dim);font-size:13px;margin-top:18px}
     <div class="chart"><h2>Bellek</h2><div class="legend"><span><i style="background:var(--a)"></i>Kullanılan bellek</span></div><div class="fig"><svg id="c-mem"></svg></div></div>
     <div class="chart"><h2>Ağ</h2><div class="legend"><span><i style="background:var(--a)"></i>Gelen</span><span><i style="background:var(--b)"></i>Giden</span></div><div class="fig"><svg id="c-net"></svg></div></div>
   </section>
+  <h2 class="sec">Güvenlik: saldırı ve deneme kayıtları</h2>
+  <section class="tiles" id="sec-tiles"></section>
+  <p class="note" id="sec-note"></p>
+  <div class="chart" style="margin-top:12px"><h2>Zaman içinde</h2><div class="legend"><span><i style="background:var(--bad)"></i>SSH girişimi</span><span><i style="background:var(--warn)"></i>Güvenlik duvarı engeli</span><span><i style="background:var(--b)"></i>Geçit reddi</span><span><i style="background:var(--c)"></i>Oyun sunucusu reddi</span></div><div class="fig bars"><svg id="c-sec"></svg></div></div>
+  <div class="lists">
+    <div><h3>En çok deneyen adresler</h3><table id="sec-ips"><thead><tr><th>Adres</th><th class="n">SSH</th><th class="n">Duvar</th><th class="n">Geçit</th><th class="n">Toplam</th></tr></thead><tbody></tbody></table></div>
+    <div><h3>Son başarılı SSH girişleri</h3><table id="sec-logins"><thead><tr><th>Zaman</th><th>Kullanıcı</th><th>Adres</th><th class="hide-s">Yöntem</th></tr></thead><tbody></tbody></table></div>
+    <div><h3>SSH'ta denenen kullanıcı adları</h3><table id="sec-users"><thead><tr><th>Kullanıcı adı</th><th class="n">Deneme</th></tr></thead><tbody></tbody></table></div>
+    <div><h3>Güvenlik duvarında en çok yoklanan portlar</h3><table id="sec-ports"><thead><tr><th>Port</th><th class="n">Engel</th></tr></thead><tbody></tbody></table></div>
+  </div>
   <h2 class="sec">Servisler</h2>
   <table id="units"><thead><tr><th>Servis</th><th>Durum</th><th class="n">İşlemci</th><th class="n">Bellek</th><th class="n hide-s">Yeniden başlama</th><th class="hide-s">Başlangıç</th></tr></thead><tbody></tbody></table>
   <footer>Veriler 10 saniyede bir okunur; 1 saatlik grafik 10 saniyelik, 24 saat ve 7 gün dakikalık noktalardır (oyuncu ve maç sayısında dakikanın en yükseği). Sayfa kendini yeniler.</footer>
@@ -82,7 +97,7 @@ const fmt = (x, d = 0) => x == null || !isFinite(x) ? '–' : Number(x).toLocale
 const bytes = x => x == null ? '–' : x >= 1073741824 ? fmt(x / 1073741824, 1) + ' GB' : x >= 1048576 ? fmt(x / 1048576, 0) + ' MB' : fmt(x / 1024, 0) + ' KB';
 const rate = x => x == null ? '–' : x >= 1048576 ? fmt(x * 8 / 1048576, 1) + ' Mbit/sn' : fmt(x * 8 / 1024, 0) + ' kbit/sn';
 const dur = s => { s = Math.floor(s || 0); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} gün ${h} sa` : h ? `${h} sa ${m} dk` : `${m} dk`; };
-let range = '1h', hist = null, last = null;
+let range = '1h', hist = null, last = null, sec = null;
 
 function tile(k, v, s, cls = '') { return `<div class="tile ${cls}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`; }
 
@@ -128,6 +143,49 @@ function renderAdvice() {
   $('#advice').innerHTML = txt;
 }
 
+const rangeName = () => ({'1h': 'son 1 saat', '24h': 'son 24 saat', '7d': 'son 7 gün'})[range];
+function rows(list, cells, empty, cols) { return list.length ? list.map(cells).join('') : `<tr><td colspan="${cols}">${empty}</td></tr>`; }
+
+function renderSecurity() {
+  if (!sec) return;
+  const T = sec.totals, gw = T.gateway_429 + T.gateway_403;
+  $('#sec-tiles').innerHTML = [
+    tile('SSH giriş denemesi', fmt(T.ssh), rangeName(), T.ssh ? 'sev' : ''),
+    tile('Güvenlik duvarı engeli', fmt(T.firewall), 'örneklenmiş kayıt'),
+    tile('Geçit reddi', fmt(gw), `${fmt(T.gateway_429)} fazla bağlantı · ${fmt(T.gateway_403)} yabancı site`),
+    tile('Oyun sunucusu reddi', fmt(T.game), 'bozuk paket, hız sınırı, geçersiz bilet'),
+    tile('Farklı adres', fmt(sec.sources), 'deneme yapan IP'),
+  ].join('');
+  let note = 'Parola ile SSH girişi kapalı; bu denemeler içeri giremez, yalnızca kayda geçer. Güvenlik duvarı kayıtları ufw\'nin kayıt sınırı yüzünden örneklenmiştir (dakikada birkaç satır), gerçek engel sayısı daha yüksektir. Adres listeleri saatlik toplamdır.';
+  if (!sec.journal_ok) note = `<b style="color:var(--bad)">Sistem günlüğü okunamıyor</b> (${esc(sec.journal_error || 'izin yok')}); SSH, güvenlik duvarı ve geçit sayıları eksik. ` + note;
+  $('#sec-note').innerHTML = note;
+  $('#sec-ips tbody').innerHTML = rows(sec.top_ips.slice(0, 12), ([ip, c]) => `<tr><td class="mono">${esc(ip)}</td><td class="n">${fmt(c[0])}</td><td class="n">${fmt(c[1])}</td><td class="n">${fmt(c[2] + c[3])}</td><td class="n"><b>${fmt(c.reduce((a, b) => a + b, 0))}</b></td></tr>`, 'Kayıt yok.', 5);
+  $('#sec-users tbody').innerHTML = rows(sec.users.slice(0, 10), ([u, c]) => `<tr><td class="mono">${esc(u)}</td><td class="n">${fmt(c)}</td></tr>`, 'Kayıt yok.', 2);
+  $('#sec-ports tbody').innerHTML = rows(sec.ports.slice(0, 10), ([p, c]) => `<tr><td class="mono">${esc(p)}</td><td class="n">${fmt(c)}</td></tr>`, 'Kayıt yok.', 2);
+  $('#sec-logins tbody').innerHTML = rows(sec.logins.slice(0, 8), ([t, u, ip, m]) => `<tr><td>${esc(new Date(t * 1000).toLocaleString('tr-TR', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}))}</td><td class="mono">${esc(u)}</td><td class="mono">${esc(ip)}</td><td class="hide-s">${esc(m)}</td></tr>`, 'Kayıt yok.', 4);
+}
+
+function bars(id) {
+  const s = document.getElementById(id), W = s.clientWidth, H = s.clientHeight;
+  if (!sec || !W) return;
+  const kinds = [['ssh', 'var(--bad)'], ['firewall', 'var(--warn)'], ['gw', 'var(--b)'], ['game', 'var(--c)']];
+  const val = (k, i) => k === 'gw' ? sec.gateway_429[i] + sec.gateway_403[i] : sec[k][i];
+  const n = sec.t.length, padL = 46, padR = 8, padT = 8, padB = 20;
+  let max = 0;
+  for (let i = 0; i < n; i++) max = Math.max(max, kinds.reduce((a, [k]) => a + val(k, i), 0));
+  max = max <= 0 ? 4 : Math.max(4, Math.ceil(max * 1.1 / 4) * 4);
+  const bw = (W - padL - padR) / n, Y = v => padT + (1 - v / max) * (H - padT - padB);
+  let out = '';
+  for (let i = 0; i <= 4; i++) { const v = max * i / 4, y = Y(v); out += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end">${esc(fmt(v))}</text>`; }
+  for (let i = 0; i < n; i++) {
+    let base = 0;
+    for (const [k, c] of kinds) { const v = val(k, i); if (!v) continue; const y0 = Y(base), y1 = Y(base + v); out += `<rect x="${(padL + i * bw + bw * 0.1).toFixed(1)}" y="${y1.toFixed(1)}" width="${Math.max(1, bw * 0.8).toFixed(1)}" height="${Math.max(0.5, y0 - y1).toFixed(1)}" fill="${c}"/>`; base += v; }
+  }
+  const ticks = W < 420 ? 3 : 6;
+  for (let i = 0; i <= ticks; i++) { const j = Math.min(n - 1, Math.round((n - 1) * i / ticks)), d = new Date(sec.t[j] * 1000); const lab = range === '7d' ? d.toLocaleDateString('tr-TR', {day: 'numeric', month: 'short'}) : d.toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}); out += `<text x="${padL + (j + 0.5) * bw}" y="${H - 4}" text-anchor="${i === 0 ? 'start' : i === ticks ? 'end' : 'middle'}">${esc(lab)}</text>`; }
+  s.innerHTML = out;
+}
+
 function chart(id, series, opts = {}) {
   const s = document.getElementById(id), W = s.clientWidth, H = s.clientHeight;
   if (!hist || !W) return;
@@ -158,14 +216,17 @@ function drawAll() {
   chart('c-cpu', [{k: 'cpu', c: 'var(--a)'}, {k: 'game_cpu', c: 'var(--b)'}], {max: 100, limit: 70, label: v => fmt(v) + '%'});
   chart('c-players', [{k: 'players', c: 'var(--a)'}, {k: 'conns', c: 'var(--b)'}, {k: 'matches', c: 'var(--c)'}], {int: true});
   chart('c-mem', [{k: 'mem', c: 'var(--a)'}], {max: 100, label: v => fmt(v) + '%'});
+  bars('c-sec');
   chart('c-net', [{k: 'rx', c: 'var(--a)', f: x => x * 8 / 1024}, {k: 'tx', c: 'var(--b)', f: x => x * 8 / 1024}], {label: v => v >= 1024 ? fmt(v / 1024, 1) + 'M' : fmt(v, v < 10 ? 1 : 0) + 'k'});
 }
 
 async function load() {
   try {
-    const [n, h] = await Promise.all([fetch('api/now', {cache: 'no-store'}), fetch('api/history?range=' + range, {cache: 'no-store'})]);
+    const [n, h, sc] = await Promise.all([fetch('api/now', {cache: 'no-store'}), fetch('api/history?range=' + range, {cache: 'no-store'}), fetch('api/security?range=' + range, {cache: 'no-store'})]);
     if (!n.ok || !h.ok) throw new Error('HTTP ' + n.status);
     hist = await h.json();
+    sec = sc.ok ? await sc.json() : null;
+    renderSecurity();
     const now = await n.json();
     if (now.t) renderNow(now); else $('#state').textContent = 'İlk ölçüm bekleniyor…';
     drawAll();

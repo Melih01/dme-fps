@@ -10,6 +10,7 @@
 //!   GET /                  the panel (HTML)
 //!   GET /api/now           current values (JSON)
 //!   GET /api/history?range=1h|24h|7d
+//!   GET /api/security?range=1h|24h|7d   failed SSH logins, firewall drops, refused connections
 //!
 //! It listens on 127.0.0.1 only and has no login of its own: put it behind a reverse proxy that
 //! asks for a password (deploy/install-monitor.sh sets that up in Caddy). It never changes
@@ -22,6 +23,12 @@
 //!   --units "dme@*.service dme-gateway@*.service caddy.service"   systemd units (patterns) to show
 //!   --state history.tsv                     file for the one-minute history ("" = memory only)
 //!   --title "Skirmish"                      name shown on the panel
+//!   --gateway-units "dme-gateway@skirmish.service"   units whose "refused ..." log lines count
+//!   --no-journal                            do not read the systemd journal (security counters)
+//!
+//! The security counters need read access to the journal (group systemd-journal or adm).
+
+mod security;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Read, Write};
@@ -61,6 +68,8 @@ struct Args {
     units: Vec<String>,
     state: String,
     title: String,
+    gateway_units: Vec<String>,
+    journal: bool,
 }
 
 fn parse_args() -> Args {
@@ -71,6 +80,8 @@ fn parse_args() -> Args {
         units: vec!["dme@*.service".into(), "dme-gateway@*.service".into(), "caddy.service".into()],
         state: String::new(),
         title: "DME".into(),
+        gateway_units: vec!["dme-gateway@*.service".into()],
+        journal: true,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -83,6 +94,12 @@ fn parse_args() -> Args {
             "--units" => a.units = value.split_whitespace().map(String::from).collect(),
             "--state" => a.state = value,
             "--title" => a.title = value,
+            "--gateway-units" => a.gateway_units = value.split_whitespace().map(String::from).collect(),
+            "--no-journal" => {
+                a.journal = false;
+                i += 1;
+                continue;
+            }
             "-h" | "--help" => {
                 let doc: Vec<&str> = include_str!("main.rs").lines().take_while(|l| l.starts_with("//!")).collect();
                 for l in doc {
@@ -321,6 +338,8 @@ struct Now {
     disk_free: Option<f64>,
     game_ok: bool,
     game_json: String,
+    /// Packets the game server rejected since the previous sample (bad, rate limited, bad ticket).
+    game_rejects: u64,
     units: Vec<Unit>,
 }
 
@@ -466,6 +485,7 @@ struct Sampler {
     unit_cpu: HashMap<String, u64>,
     disk: Option<(f64, f64)>,
     disk_at: Option<Instant>,
+    game_rejected: Option<u64>,
 }
 
 impl Sampler {
@@ -481,6 +501,7 @@ impl Sampler {
             unit_cpu: HashMap::new(),
             disk: None,
             disk_at: None,
+            game_rejected: None,
         }
     }
 
@@ -517,6 +538,20 @@ impl Sampler {
             v[10] = json_number(j, "cpu_pct").unwrap_or(f64::NAN);
         }
         v[7] = established_on(self.gateway_port).unwrap_or(f64::NAN);
+        let mut game_rejects = 0;
+        if let Some(j) = &game {
+            let total: u64 = ["packets_bad", "rate_limited", "auth_rejected"]
+                .iter()
+                .map(|k| json_number(j, k).unwrap_or(0.0) as u64)
+                .sum();
+            // The counters start at zero when the game server restarts.
+            game_rejects = match self.game_rejected {
+                Some(prev) if total >= prev => total - prev,
+                Some(_) => total,
+                None => 0,
+            };
+            self.game_rejected = Some(total);
+        }
 
         if self.disk_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
             self.disk = disk_root();
@@ -537,6 +572,7 @@ impl Sampler {
             disk_pct: self.disk.map(|d| d.0),
             disk_free: self.disk.map(|d| d.1),
             game_ok: game.is_some(),
+            game_rejects,
             game_json: game.unwrap_or_default(),
             units,
         }
@@ -632,6 +668,7 @@ fn history_json(pts: &[Point]) -> String {
 struct Shared {
     now: Mutex<String>,
     history: Mutex<History>,
+    security: Mutex<security::Security>,
 }
 
 fn respond(stream: &mut TcpStream, code: &str, kind: &str, body: &str) {
@@ -661,6 +698,11 @@ fn handle(mut stream: TcpStream, shared: &Shared) {
             let body = shared.now.lock().unwrap().clone();
             respond(&mut stream, "200 OK", "application/json", &body)
         }
+        "/api/security" => {
+            let range = query.split('&').find_map(|kv| kv.strip_prefix("range=")).unwrap_or("1h");
+            let body = shared.security.lock().unwrap().json(now_unix(), range, &esc);
+            respond(&mut stream, "200 OK", "application/json", &body)
+        }
         "/api/history" => {
             let range = query.split('&').find_map(|kv| kv.strip_prefix("range=")).unwrap_or("1h");
             let body = history_json(&shared.history.lock().unwrap().range(range));
@@ -682,7 +724,32 @@ fn main() -> std::io::Result<()> {
         args.units.join(" "),
         history.minutes.len()
     );
-    let shared = Arc::new(Shared { now: Mutex::new("{}".into()), history: Mutex::new(history) });
+    let shared = Arc::new(Shared {
+        now: Mutex::new("{}".into()),
+        history: Mutex::new(history),
+        security: Mutex::new(security::Security::default()),
+    });
+    if args.journal {
+        let s = shared.clone();
+        let units = args.gateway_units.clone();
+        std::thread::Builder::new().name("journal".into()).spawn(move || {
+            // The first read covers seven days and may take a while: done without holding the lock.
+            let mut first = security::Security::default();
+            first.read_journal(now_unix(), &units);
+            if !first.journal_ok {
+                eprintln!("security counters: cannot read the journal ({})", first.journal_error);
+            }
+            {
+                let mut shared = s.security.lock().unwrap();
+                first.add_game(now_unix(), shared.take_game());
+                *shared = first;
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(SAMPLE_SECONDS));
+                s.security.lock().unwrap().read_journal(now_unix(), &units);
+            }
+        })?;
+    }
 
     let mut sampler = Sampler::new(&args);
     let title = args.title.clone();
@@ -695,6 +762,7 @@ fn main() -> std::io::Result<()> {
             let now = sampler.sample();
             *s.now.lock().unwrap() = now_json(&now, &title);
             s.history.lock().unwrap().add(Point { t: now.t, v: now.v });
+            s.security.lock().unwrap().add_game(now.t, now.game_rejects);
             std::thread::sleep(Duration::from_secs(SAMPLE_SECONDS).saturating_sub(started.elapsed()));
         }
     })?;

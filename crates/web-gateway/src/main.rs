@@ -452,6 +452,26 @@ impl Gate {
     }
 }
 
+/// Logs a refused connection as "refused <status> <address> (<reason>)" (the server panel counts
+/// these lines). At most 30 lines a minute; the rest is summed up as "refused <n> more ...".
+fn log_refusal(status: u16, address: IpAddr, reason: &str) {
+    static LOG: Mutex<(u64, u32, u64)> = Mutex::new((0, 0, 0)); // (minute, lines, suppressed)
+    let minute = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 60);
+    let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    if log.0 != minute {
+        if log.2 > 0 {
+            println!("refused {} more in the last minute", log.2);
+        }
+        *log = (minute, 0, 0);
+    }
+    if log.1 < 30 {
+        log.1 += 1;
+        println!("refused {status} {address} ({reason})");
+    } else {
+        log.2 += 1;
+    }
+}
+
 fn refuse(status: u16, text: &str) -> ErrorResponse {
     let mut response = ErrorResponse::new(Some(text.to_string()));
     *response.status_mut() = tungstenite::http::StatusCode::from_u16(status).unwrap_or_default();
@@ -476,10 +496,15 @@ fn serve(stream: TcpStream, lobby: SocketAddr, certificate: Arc<Vec<u8>>, web: O
     // Held until this function returns: the connection counts against its address meanwhile.
     let mut slot = None;
     let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        let address = client_address(peer.ip(), request);
         if !gate.origin_allowed(request) {
+            log_refusal(403, address, "origin not allowed");
             return Err(refuse(403, "origin not allowed"));
         }
-        slot = Some(gate.admit(client_address(peer.ip(), request)).ok_or_else(|| refuse(429, "too many connections from this address"))?);
+        slot = Some(gate.admit(address).ok_or_else(|| {
+            log_refusal(429, address, "too many connections from this address");
+            refuse(429, "too many connections from this address")
+        })?);
         Ok(response)
     };
     let Ok(mut socket) = tungstenite::accept_hdr(stream, check) else { return };

@@ -62,3 +62,14 @@ If the VPN is not up yet when the agent starts, the forward fails and launchd re
 - The match count needs the engine fix of Melih01/dme#3 (before it, the status page reported 0 or
   less while matches ran).
 - The collector keeps its history in `/var/lib/skirmish-monitor/history.tsv`.
+
+## Security counters
+
+The panel's security section counts, per minute for seven days, failed SSH logins (one per
+connection; with password login off they cannot get in), packets the firewall dropped (`[UFW
+BLOCK]` kernel lines; ufw rate-limits its logging, so these are samples), WebSocket connections the
+gateway refused (429 too many per address, 403 foreign origin) and packets the game server
+rejected (bad packets, rate limited, bad tickets). It also lists the addresses that tried most,
+the user names tried over SSH, the most probed ports and the last successful SSH logins. All of it
+is read from the systemd journal (the collector's user is in `systemd-journal`) and rebuilt from it
+when the collector starts; the gateway's "refused" lines need a gateway built from this version.

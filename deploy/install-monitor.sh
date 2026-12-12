@@ -17,6 +17,7 @@
 #   - /opt/dme/<instance>-monitor, the collector (crates/monitor), built on the host;
 #   - /etc/systemd/system/<instance>-monitor.service, which runs it as the unprivileged
 #     dme user (or nobody) listening on 127.0.0.1 only, history in /var/lib/<instance>-monitor;
+#     it may read the system journal (group systemd-journal) for the security counters;
 #   - /etc/caddy/<instance>-panel.inc (password + proxy to the collector) and one `import` line
 #     for it inside the site's block in the Caddy file that serves <site>; Caddy is reloaded
 #     (not restarted) after `caddy validate`, and the old site file is restored if that fails.
@@ -186,8 +187,10 @@ Description=$TITLE server panel collector
 After=network.target
 
 [Service]
-ExecStart=/opt/dme/$INSTANCE-monitor --listen 127.0.0.1:$PORT $STATUS_ARG --gateway-port ${GW_PORT:-0} --units "dme@*.service dme-gateway@*.service dme-api*.service skirmish*.service caddy.service" --state /var/lib/$INSTANCE-monitor/history.tsv --title $TITLE
+ExecStart=/opt/dme/$INSTANCE-monitor --listen 127.0.0.1:$PORT $STATUS_ARG --gateway-port ${GW_PORT:-0} --units "dme@*.service dme-gateway@*.service dme-api*.service skirmish*.service caddy.service" --state /var/lib/$INSTANCE-monitor/history.tsv --title $TITLE --gateway-units "dme-gateway@$INSTANCE.service $INSTANCE-gateway.service"
 $RUN_AS
+# Read access to the system journal: failed SSH logins, firewall drops, refused connections.
+SupplementaryGroups=systemd-journal
 StateDirectory=$INSTANCE-monitor
 Restart=always
 RestartSec=5
