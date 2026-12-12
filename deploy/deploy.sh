@@ -308,10 +308,14 @@ if [ "$HTTP_ONLY" = 1 ] && grep -q '^:80' /etc/caddy/Caddyfile; then
   cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.orig
   sed -i '/^:80 {/,/^}/d' /etc/caddy/Caddyfile
 fi
+# The server panel of deploy/install-monitor.sh, if installed, stays in the site.
+PANEL_IMPORT=""
+[ -f "/etc/caddy/$NAME-panel.inc" ] && PANEL_IMPORT="	import /etc/caddy/$NAME-panel.inc"
 {
   cat <<CADDY
 # Written by deploy/deploy.sh; changes are overwritten on the next deploy.
 $SITE {
+$PANEL_IMPORT
 	# wasm is not compressed by default; the core shrinks from ~3 MB to ~1 MB.
 	encode {
 		gzip

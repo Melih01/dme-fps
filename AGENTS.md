@@ -12,12 +12,14 @@ changing code or deploying.
 | `crates/skirmish` | Game rules (`skirmish::Skirmish` implements `sim_core::Game`). Deterministic code only. `view.rs`: what clients draw. |
 | `crates/skirmish/level/make_level.py` | Single source of the map: writes the collision level, spawns and `godot/level.json` + `web/level.json`. |
 | `crates/server` | One-line binaries: `skirmish-server`, `skirmish-bot`, `skirmish-loadtest`, `dme-api`. |
+| `crates/monitor` | `server-monitor`: read-only host + game metrics collector and the server panel page (std only). |
 | `crates/web-gateway` | Bridges browsers (WebSocket) to the lobby and match servers (QUIC); can serve `web/` (`--web`). Game-agnostic. |
 | `crates/skirmish-web` | Browser core: rules, prediction and rollback compiled to wasm (`scripts/build-web.sh`). |
 | `crates/godot` + `godot/` | Godot 4 extension (`SkirmishClient` node) and the Godot project. |
 | `web/` | Browser client (Three.js in `web/vendor`, no build tools). |
 | `scripts/run-local.sh` | Runs everything locally. |
 | `deploy/deploy.sh` | Deploys to a Debian/Ubuntu host over SSH (server, gateway, web client, HTTPS). |
+| `deploy/install-monitor.sh` | Installs the server panel collector; optionally a password-protected `https://<site>/panel/` (docs/server-panel.md). |
 | `deploy/update-shared-host.sh` | Updates Skirmish on a host that runs other DME games in the older shared layout. |
 
 ## Commands
@@ -63,6 +65,9 @@ The `deploy` skill (`.claude/skills/deploy`, `.agents/skills/deploy`) covers it.
 deploy/deploy.sh --host root@203.0.113.10 [--domain play.example.com] [--players 4] [--with-api]
 ```
 
+- Server panel: `deploy/install-monitor.sh --host root@203.0.113.10 --site play.example.com --no-public`
+  installs the collector only (reach it over an SSH tunnel, docs/server-panel.md); without
+  `--no-public` it also serves a password-protected `/panel/` (password in `deploy/out/`).
 - Requires SSH key login to the host (root or passwordless sudo). Never ask for or type passwords.
 - Re-running is safe and keeps the server identity. Never delete `/var/lib/skirmish/srv.key.der`
   on the host: native clients trust its certificate.
