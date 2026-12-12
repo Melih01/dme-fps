@@ -25,6 +25,9 @@
 //!   --title "Skirmish"                      name shown on the panel
 //!   --gateway-units "dme-gateway@skirmish.service"   units whose "refused ..." log lines count
 //!   --no-journal                            do not read the systemd journal (security counters)
+//!   --hosts "Lobi=7790,Maç=7791"            links to the panels of other hosts, each opened on the
+//!                                           same address as this page with its own port (one
+//!                                           SSH forward per host, see docs/server-panel.md)
 //!
 //! The security counters need read access to the journal (group systemd-journal or adm).
 
@@ -70,6 +73,7 @@ struct Args {
     title: String,
     gateway_units: Vec<String>,
     journal: bool,
+    hosts: Vec<(String, u16)>,
 }
 
 fn parse_args() -> Args {
@@ -82,6 +86,7 @@ fn parse_args() -> Args {
         title: "DME".into(),
         gateway_units: vec!["dme-gateway@*.service".into()],
         journal: true,
+        hosts: Vec::new(),
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -94,6 +99,15 @@ fn parse_args() -> Args {
             "--units" => a.units = value.split_whitespace().map(String::from).collect(),
             "--state" => a.state = value,
             "--title" => a.title = value,
+            "--hosts" => {
+                a.hosts = value
+                    .split(',')
+                    .filter_map(|h| {
+                        let (name, port) = h.trim().rsplit_once('=')?;
+                        Some((name.trim().to_string(), port.trim().parse().ok()?))
+                    })
+                    .collect()
+            }
             "--gateway-units" => a.gateway_units = value.split_whitespace().map(String::from).collect(),
             "--no-journal" => {
                 a.journal = false;
@@ -615,7 +629,7 @@ fn opt(x: Option<f64>) -> String {
     x.map_or("null".into(), num)
 }
 
-fn now_json(n: &Now, title: &str) -> String {
+fn now_json(n: &Now, title: &str, hosts: &str) -> String {
     let fields: Vec<String> = FIELDS.iter().zip(n.v).map(|(k, x)| format!("{}:{}", esc(k), num(x))).collect();
     let units: Vec<String> = n
         .units
@@ -635,8 +649,9 @@ fn now_json(n: &Now, title: &str) -> String {
         .collect();
     let game = if n.game_json.trim_start().starts_with('{') { n.game_json.trim().to_string() } else { "null".into() };
     format!(
-        "{{\"title\":{},\"t\":{},\"v\":{{{}}},\"cores\":{},\"mem_total\":{},\"mem_used\":{},\"load\":[{},{},{}],\"uptime_s\":{},\"disk_pct\":{},\"disk_free\":{},\"game_ok\":{},\"game\":{},\"units\":[{}]}}",
+        "{{\"title\":{},\"hosts\":[{}],\"t\":{},\"v\":{{{}}},\"cores\":{},\"mem_total\":{},\"mem_used\":{},\"load\":[{},{},{}],\"uptime_s\":{},\"disk_pct\":{},\"disk_free\":{},\"game_ok\":{},\"game\":{},\"units\":[{}]}}",
         esc(title),
+        hosts,
         n.t,
         fields.join(","),
         num(n.cores),
@@ -753,6 +768,8 @@ fn main() -> std::io::Result<()> {
 
     let mut sampler = Sampler::new(&args);
     let title = args.title.clone();
+    let hosts: String =
+        args.hosts.iter().map(|(name, port)| format!("{{\"name\":{},\"port\":{}}}", esc(name), port)).collect::<Vec<_>>().join(",");
     let s = shared.clone();
     std::thread::Builder::new().name("sampler".into()).spawn(move || {
         // A first reading soon after start (CPU needs two readings), then every SAMPLE_SECONDS.
@@ -760,7 +777,7 @@ fn main() -> std::io::Result<()> {
         loop {
             let started = Instant::now();
             let now = sampler.sample();
-            *s.now.lock().unwrap() = now_json(&now, &title);
+            *s.now.lock().unwrap() = now_json(&now, &title, &hosts);
             s.history.lock().unwrap().add(Point { t: now.t, v: now.v });
             s.security.lock().unwrap().add_game(now.t, now.game_rejects);
             std::thread::sleep(Duration::from_secs(SAMPLE_SECONDS).saturating_sub(started.elapsed()));

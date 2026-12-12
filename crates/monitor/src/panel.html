@@ -59,6 +59,7 @@ footer{color:var(--dim);font-size:13px;margin-top:18px}
 <body>
 <header>
   <h1 id="title">Sunucu paneli</h1>
+  <nav id="hosts" class="ranges" aria-label="Sunucular"></nav>
   <span id="state">Yükleniyor…</span>
   <div class="ranges" role="group" aria-label="Zaman aralığı">
     <button data-r="1h" aria-pressed="true">1 saat</button>
@@ -105,6 +106,12 @@ function renderNow(n) {
   last = n;
   $('#title').textContent = (n.title || 'Sunucu') + ' sunucu paneli';
   document.title = $('#title').textContent;
+  const hosts = n.hosts || [];
+  $('#hosts').innerHTML = hosts.length < 2 ? '' : hosts.map(h => {
+    const here = String(h.port) === (location.port || (location.protocol === 'https:' ? '443' : '80'));
+    const url = `${location.protocol}//${location.hostname}:${h.port}/`;
+    return here ? `<button aria-pressed="true">${esc(h.name)}</button>` : `<a href="${esc(url)}"><button aria-pressed="false">${esc(h.name)}</button></a>`;
+  }).join(' ');
   const v = n.v, g = n.game;
   const units = n.units || [];
   const down = units.filter(u => u.active !== 'active');

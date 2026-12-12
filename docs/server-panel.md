@@ -73,3 +73,10 @@ rejected (bad packets, rate limited, bad tickets). It also lists the addresses t
 the user names tried over SSH, the most probed ports and the last successful SSH logins. All of it
 is read from the systemd journal (the collector's user is in `systemd-journal`) and rebuilt from it
 when the collector starts; the gateway's "refused" lines need a gateway built from this version.
+
+## Several hosts
+
+With the lobby and the matches on different machines, run a collector on each host and forward
+each one to its own port on the VPN address (one SSH forward per host). `--hosts "Lobi=7790,Maç=7791"`
+on every collector adds buttons that switch between them; each button opens the same address
+with that host's port, so the panel's address stays the same.
