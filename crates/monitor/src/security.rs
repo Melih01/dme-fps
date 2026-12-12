@@ -67,6 +67,12 @@ fn is_address(s: &str) -> bool {
     !s.is_empty() && s.len() <= 45 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':')
 }
 
+/// Link-local source addresses (IPv6 fe80::/10, IPv4 169.254.0.0/16).
+fn local_noise(src: &str) -> bool {
+    let s = src.to_ascii_lowercase();
+    s.starts_with("fe8") || s.starts_with("fe9") || s.starts_with("fea") || s.starts_with("feb") || s.starts_with("169.254.")
+}
+
 /// A short printable version of untrusted text (user names tried by attackers).
 fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(32).collect()
@@ -104,6 +110,11 @@ impl Security {
         if ident == "kernel" {
             if let Some(at) = msg.find("[UFW BLOCK]") {
                 let msg = &msg[at..];
+                // Link-local and multicast traffic (router announcements, neighbour discovery on
+                // the provider's network) is not an attack and can be half of all drops.
+                if word_after(msg, " SRC=").is_some_and(local_noise) || word_after(msg, " DST=").is_some_and(|d| d.starts_with("ff") || d.starts_with("224.") || d == "255.255.255.255") {
+                    return;
+                }
                 self.bump(t, FIREWALL, 1);
                 if let Some(src) = word_after(msg, " SRC=") {
                     self.source(t, FIREWALL, src, 1);
@@ -347,6 +358,7 @@ mod tests {
         s.parse(&format!("{t}.2 host skirmish-web-gateway[9]: refused 429 203.0.113.9 (too many connections)"));
         s.parse(&format!("{t}.3 host skirmish-web-gateway[9]: refused 403 198.51.100.4 (origin)"));
         s.parse(&format!("{t}.4 host skirmish-web-gateway[9]: refused 7 more in the last minute"));
+        s.parse(&format!("{t}.5 host kernel: [UFW BLOCK] IN=eth0 OUT= MAC=aa SRC=fe80:0000:0000:0000:0000:0000:0000:0001 DST=ff02:0000:0000:0000:0000:0000:0000:0001 LEN=40 PROTO=UDP SPT=5678 DPT=5678"));
         s.add_game(t, 3);
         let m = s.minutes[&(t / 60 * 60)];
         assert_eq!(m, [0, 1, 8, 1, 3]);
