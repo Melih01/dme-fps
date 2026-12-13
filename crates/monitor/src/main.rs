@@ -13,6 +13,7 @@
 //!   GET /api/security?range=1h|24h|7d   failed SSH logins, firewall drops, refused connections
 //!   GET /genel             overview: every host's summary and the players online in each game
 //!   GET /api/online        players online in each lobby of --lobbies (JSON)
+//!   GET /api/capacity      the capacity file of --capacity, as is (JSON; `{}` if there is none)
 //!
 //! It listens on 127.0.0.1 only and has no login of its own: put it behind a reverse proxy that
 //! asks for a password (deploy/install-monitor.sh sets that up in Caddy). It never changes
@@ -33,6 +34,8 @@
 //!                                           host, see docs/server-panel.md)
 //!   --lobbies "Skirmish=http://127.0.0.1:8092,RTS=http://127.0.0.1:8096"   lobby status servers
 //!                                           whose /online lists the players online (overview page)
+//!   --capacity /etc/dme/capacity.json       limits and estimated capacity of each game, shown on the
+//!                                           overview page (deploy/capacity.example.json)
 //!
 //! The security counters need read access to the journal (group systemd-journal or adm).
 
@@ -81,6 +84,7 @@ struct Args {
     journal: bool,
     hosts: Vec<(String, u16, String)>,
     lobbies: Vec<(String, String)>,
+    capacity: String,
 }
 
 fn parse_args() -> Args {
@@ -95,6 +99,7 @@ fn parse_args() -> Args {
         journal: true,
         hosts: Vec::new(),
         lobbies: Vec::new(),
+        capacity: "/etc/dme/capacity.json".into(),
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -126,6 +131,7 @@ fn parse_args() -> Args {
                     })
                     .collect()
             }
+            "--capacity" => a.capacity = value,
             "--gateway-units" => a.gateway_units = value.split_whitespace().map(String::from).collect(),
             "--no-journal" => {
                 a.journal = false;
@@ -703,6 +709,18 @@ struct Shared {
     history: Mutex<History>,
     security: Mutex<security::Security>,
     lobbies: Vec<(String, String)>,
+    capacity: String,
+}
+
+/// The capacity file, read on every request so that editing it needs no restart.
+fn capacity_json(path: &str) -> String {
+    let text = if path.is_empty() { String::new() } else { read(path) };
+    let text = text.trim();
+    if text.starts_with('{') && text.ends_with('}') && text.len() < 64 * 1024 {
+        text.to_string()
+    } else {
+        "{}".into()
+    }
 }
 
 /// Players online in each lobby, read live from the lobbies' `/online`.
@@ -752,6 +770,7 @@ fn handle(mut stream: TcpStream, shared: &Shared) {
             respond(&mut stream, "200 OK", "application/json\r\nAccess-Control-Allow-Origin: *", &body)
         }
         "/api/online" => respond(&mut stream, "200 OK", "application/json", &online_json(&shared.lobbies)),
+        "/api/capacity" => respond(&mut stream, "200 OK", "application/json", &capacity_json(&shared.capacity)),
         "/api/security" => {
             let range = query.split('&').find_map(|kv| kv.strip_prefix("range=")).unwrap_or("1h");
             let body = shared.security.lock().unwrap().json(now_unix(), range, &esc);
@@ -783,6 +802,7 @@ fn main() -> std::io::Result<()> {
         history: Mutex::new(history),
         security: Mutex::new(security::Security::default()),
         lobbies: args.lobbies.clone(),
+        capacity: args.capacity.clone(),
     });
     if args.journal {
         let s = shared.clone();
@@ -836,6 +856,18 @@ fn main() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capacity_file_is_passed_through_or_empty() {
+        assert_eq!(capacity_json(""), "{}");
+        assert_eq!(capacity_json("/nonexistent/capacity.json"), "{}");
+        let path = std::env::temp_dir().join(format!("capacity-{}.json", std::process::id()));
+        std::fs::write(&path, " {\"games\":[]}\n").unwrap();
+        assert_eq!(capacity_json(path.to_str().unwrap()), "{\"games\":[]}");
+        std::fs::write(&path, "not json").unwrap();
+        assert_eq!(capacity_json(path.to_str().unwrap()), "{}");
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn minutes_average_or_take_the_maximum() {

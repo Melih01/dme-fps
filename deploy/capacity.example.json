@@ -1,0 +1,44 @@
+{
+  "note": "Botlarla bulutta tek çekirdekte ölçüldü (Xeon 2,1 GHz, 13.12.2026). Bir oyunun bütün maçları tek iş parçacığında döner, yani her oyun en fazla bir çekirdek kullanır. Sınır: çekirdeğin %70'i ve tick P99 < 8 ms. Maç sunucusunun bir çekirdeği test çekirdeği kadar hızlı (tek iş parçacıklı Python döngüsü 1,07 s / 1,19 s); lobi sunucusunun çekirdeği yaklaşık 4,4 kat yavaş.",
+  "target_cpu_pct": 70,
+  "lobby_host": "Lobi",
+  "match_host": "Maç",
+  "games": [
+    {
+      "name": "Skirmish",
+      "players_per_match": 4,
+      "max_matches": 100,
+      "browser_limit": 64,
+      "lobby_unit": "dme@skirmish.service",
+      "match_unit": "dme-match@skirmish.service",
+      "lobby_players": 1000,
+      "lobby_basis": "tahmin: 400 bekleyen bot bir test çekirdeğinin %6'sı; lobi çekirdeği 4,4 kat yavaş",
+      "match_players": 120,
+      "match_basis": "ölçüm: 32 bot (8 maç) bir çekirdeğin %19'u, tick P99 0,6 ms; 120 bu ölçümden tahmin"
+    },
+    {
+      "name": "Builder",
+      "players_per_match": 4,
+      "max_matches": 100,
+      "browser_limit": 64,
+      "lobby_unit": "dme@builder.service",
+      "match_unit": "dme-match@builder.service",
+      "lobby_players": 1000,
+      "lobby_basis": "tahmin: Skirmish lobisiyle aynı motor kodu",
+      "match_players": 28,
+      "match_basis": "ölçüm: 16 bot bir çekirdeğin %27'si (tick P99 4 ms), 32 botta tick P99 10 ms (sınır 8 ms)"
+    },
+    {
+      "name": "RTS",
+      "players_per_match": 2,
+      "max_matches": 100,
+      "browser_limit": 256,
+      "lobby_unit": "rts-server.service",
+      "match_unit": "rts-match.service",
+      "lobby_players": 1000,
+      "lobby_basis": "tahmin: Skirmish lobisiyle aynı motor kodu",
+      "match_players": 110,
+      "match_basis": "ölçüm: 32 bot (16 maç) 4 dakika boyunca bir çekirdeğin %19'u; botların ordusu küçük, büyük ordularda düşer"
+    }
+  ]
+}

@@ -80,3 +80,21 @@ With the lobby and the matches on different machines, run a collector on each ho
 each one to its own port on the VPN address (one SSH forward per host). `--hosts "Lobi=7790,Maç=7791"`
 on every collector adds buttons that switch between them; each button opens the same address
 with that host's port, so the panel's address stays the same.
+
+## Capacity
+
+`--capacity FILE` (default `/etc/dme/capacity.json`) names a JSON file with the limits and the
+estimated capacity of each game; the overview page (`/genel`) shows it next to the live numbers.
+Start from `deploy/capacity.example.json` and copy it to the host that serves the overview:
+
+```sh
+scp deploy/capacity.example.json root@203.0.113.10:/etc/dme/capacity.json
+```
+
+The file is read on every request, so editing it needs no restart. Per game it holds the players per
+match, the match limit (port range or `--capacity` of the match host), the browser gateway's
+`--max-clients`, the names of the lobby and match services, and the estimated players a lobby and a
+match host can carry with the basis of each estimate (measured with the game's `*-loadtest` bots).
+Every game runs all its matches on one thread, so a game uses at most one core of the match host.
+Once at least four players are in matches, the page also estimates the capacity from the live CPU
+use of the game's match service (`target_cpu_pct`, default 70).
