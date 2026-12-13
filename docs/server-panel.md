@@ -96,5 +96,7 @@ match, the match limit (port range or `--capacity` of the match host), the brows
 `--max-clients`, the names of the lobby and match services, and the estimated players a lobby and a
 match host can carry with the basis of each estimate (measured with the game's `*-loadtest` bots).
 Every game runs all its matches on one thread, so a game uses at most one core of the match host.
+A game whose matches are spread over several match host processes (one core each) lists them all
+in `match_units` (and its `match_players` covers all of them).
 Once at least four players are in matches, the page also estimates the capacity from the live CPU
 use of the game's match service (`target_cpu_pct`, default 70).
