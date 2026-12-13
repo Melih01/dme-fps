@@ -21,8 +21,12 @@
 //!
 //! Options (all optional):
 //!   --listen 127.0.0.1:7790
-//!   --status http://127.0.0.1:8092/status   the game server's status page
+//!   --status http://127.0.0.1:8092/status   the game server's status page; several, separated by
+//!                                           commas, are added up (one host running several match
+//!                                           processes: players, matches, CPU and memory summed,
+//!                                           tick time the worst of them)
 //!   --gateway-port 7781                     count established TCP connections to this local port
+//!                                           (several ports separated by commas are added up)
 //!   --units "dme@*.service dme-gateway@*.service caddy.service"   systemd units (patterns) to show
 //!   --state history.tsv                     file for the one-minute history ("" = memory only)
 //!   --title "Skirmish"                      name shown on the panel
@@ -33,7 +37,8 @@
 //!                                           page with its own port and path (one SSH forward per
 //!                                           host, see docs/server-panel.md)
 //!   --lobbies "Skirmish=http://127.0.0.1:8092,RTS=http://127.0.0.1:8096"   lobby status servers
-//!                                           whose /online lists the players online (overview page)
+//!                                           whose /online lists the players online and whose
+//!                                           /status lists the match hosts (overview page)
 //!   --capacity /etc/dme/capacity.json       limits and estimated capacity of each game, shown on the
 //!                                           overview page (deploy/capacity.example.json)
 //!
@@ -75,8 +80,8 @@ fn now_unix() -> u64 {
 
 struct Args {
     listen: String,
-    status: String,
-    gateway_port: u16,
+    status: Vec<String>,
+    gateway_ports: Vec<u16>,
     units: Vec<String>,
     state: String,
     title: String,
@@ -90,8 +95,8 @@ struct Args {
 fn parse_args() -> Args {
     let mut a = Args {
         listen: "127.0.0.1:7790".into(),
-        status: "http://127.0.0.1:8092/status".into(),
-        gateway_port: 7781,
+        status: vec!["http://127.0.0.1:8092/status".into()],
+        gateway_ports: vec![7781],
         units: vec!["dme@*.service".into(), "dme-gateway@*.service".into(), "caddy.service".into()],
         state: String::new(),
         title: "DME".into(),
@@ -107,8 +112,12 @@ fn parse_args() -> Args {
         let value = argv.get(i + 1).cloned().unwrap_or_default();
         match argv[i].as_str() {
             "--listen" => a.listen = value,
-            "--status" => a.status = value,
-            "--gateway-port" => a.gateway_port = value.parse().unwrap_or(0),
+            "--status" => {
+                a.status = value.split(',').map(str::trim).filter(|u| !u.is_empty()).map(String::from).collect()
+            }
+            "--gateway-port" => {
+                a.gateway_ports = value.split(',').filter_map(|p| p.trim().parse().ok()).filter(|&p| p != 0).collect()
+            }
             "--units" => a.units = value.split_whitespace().map(String::from).collect(),
             "--state" => a.state = value,
             "--title" => a.title = value,
@@ -117,7 +126,9 @@ fn parse_args() -> Args {
                     .split(',')
                     .filter_map(|h| {
                         let (name, target) = h.trim().rsplit_once('=')?;
-                        let (port, path) = target.split_once('/').map_or((target, String::from("/")), |(p, rest)| (p, format!("/{rest}")));
+                        let (port, path) = target
+                            .split_once('/')
+                            .map_or((target, String::from("/")), |(p, rest)| (p, format!("/{rest}")));
                         Some((name.trim().to_string(), port.trim().parse().ok()?, path))
                     })
                     .collect()
@@ -191,7 +202,9 @@ fn meminfo() -> (f64, f64) {
 fn net_bytes() -> (u64, u64) {
     let (mut rx, mut tx) = (0, 0);
     for line in read("/proc/net/dev").lines().skip(2) {
-        let Some((name, rest)) = line.split_once(':') else { continue };
+        let Some((name, rest)) = line.split_once(':') else {
+            continue;
+        };
         if name.trim() == "lo" {
             continue;
         }
@@ -266,6 +279,45 @@ fn http_get(url: &str) -> Option<String> {
     head.starts_with("HTTP/1.1 200").then(|| body.to_string())
 }
 
+/// The status of one or more game server processes on this host, as one status object. With one
+/// URL it is that page as it is. With several, the counters are added up, the tick times and the
+/// memory share (of the whole host) are the worst one, and `processes` says how many answered.
+/// None unless every one of them answered: a process that does not answer is a fault to show.
+fn game_status(urls: &[String]) -> Option<String> {
+    if urls.len() <= 1 {
+        return http_get(urls.first()?);
+    }
+    let pages: Vec<String> = urls.iter().map(|u| http_get(u)).collect::<Option<_>>()?;
+    let sum = |k: &str| pages.iter().filter_map(|j| json_number(j, k)).sum::<f64>();
+    let max = |k: &str| pages.iter().filter_map(|j| json_number(j, k)).fold(0.0, f64::max);
+    let mut fields = vec![format!("\"processes\":{}", pages.len())];
+    for k in ["matches", "players", "matches_finished", "ticks", "tick_overruns", "cpu_pct", "rss_mb"] {
+        fields.push(format!("\"{k}\":{}", num(sum(k))));
+    }
+    for k in ["mem_pct", "tick_p50_us", "tick_p99_us", "tick_max_us"] {
+        fields.push(format!("\"{k}\":{}", num(max(k))));
+    }
+    for k in [
+        "packets_in",
+        "packets_bad",
+        "rate_limited",
+        "inputs_invalid",
+        "missed_inputs",
+        "desync_reports",
+        "auth_rejected",
+    ] {
+        fields.push(format!("\"{k}\":{}", num(sum(k))));
+    }
+    Some(format!("{{{}}}", fields.join(",")))
+}
+
+/// The raw `"hosts":[...]` array of a lobby status page (flat objects, no nested arrays).
+fn hosts_array(status: &str) -> Option<&str> {
+    let at = status.find("\"hosts\":[")? + "\"hosts\":".len();
+    let end = status[at..].find(']')? + at + 1;
+    Some(&status[at..end])
+}
+
 /// A number from a flat JSON object (enough for the status page's format).
 fn json_number(json: &str, key: &str) -> Option<f64> {
     let at = json.find(&format!("\"{key}\":"))? + key.len() + 3;
@@ -315,7 +367,9 @@ fn read_units(patterns: &[String], prev: &HashMap<String, u64>, wall: f64, cores
     let mut names: Vec<String> = systemctl(&args)
         .lines()
         // Failed units may carry a "●" in front of the name.
-        .filter_map(|l| l.trim_start_matches(|c: char| c == '●' || c == '*' || c.is_whitespace()).split_whitespace().next())
+        .filter_map(|l| {
+            l.trim_start_matches(|c: char| c == '●' || c == '*' || c.is_whitespace()).split_whitespace().next()
+        })
         .map(String::from)
         .collect();
     names.sort();
@@ -334,7 +388,9 @@ fn read_units(patterns: &[String], prev: &HashMap<String, u64>, wall: f64, cores
     for block in systemctl(&args).split("\n\n") {
         let mut u = Unit::default();
         for line in block.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let num = v.parse::<u64>().ok().filter(|&x| x != u64::MAX);
             match k {
                 "Id" => u.id = v.to_string(),
@@ -437,7 +493,9 @@ impl History {
         if let Ok(f) = std::fs::File::open(path) {
             for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
                 let mut cols = line.split('\t');
-                let Some(t) = cols.next().and_then(|x| x.parse::<u64>().ok()) else { continue };
+                let Some(t) = cols.next().and_then(|x| x.parse::<u64>().ok()) else {
+                    continue;
+                };
                 let mut v = [f64::NAN; N];
                 for (i, c) in cols.take(N).enumerate() {
                     v[i] = c.parse().unwrap_or(f64::NAN);
@@ -513,8 +571,8 @@ impl History {
 }
 
 struct Sampler {
-    status_url: String,
-    gateway_port: u16,
+    status_urls: Vec<String>,
+    gateway_ports: Vec<u16>,
     units: Vec<String>,
     cores: f64,
     last: Instant,
@@ -529,8 +587,8 @@ struct Sampler {
 impl Sampler {
     fn new(a: &Args) -> Sampler {
         Sampler {
-            status_url: a.status.clone(),
-            gateway_port: a.gateway_port,
+            status_urls: a.status.clone(),
+            gateway_ports: a.gateway_ports.clone(),
             units: a.units.clone(),
             cores: std::thread::available_parallelism().map_or(1, |n| n.get()) as f64,
             last: Instant::now(),
@@ -567,7 +625,7 @@ impl Sampler {
         v[4] = net.1.saturating_sub(self.net.1) as f64 / wall;
         self.net = net;
 
-        let game = if self.status_url.is_empty() { None } else { http_get(&self.status_url) };
+        let game = game_status(&self.status_urls);
         if let Some(j) = &game {
             v[5] = json_number(j, "players").unwrap_or(f64::NAN);
             v[6] = json_number(j, "matches").unwrap_or(f64::NAN);
@@ -575,7 +633,7 @@ impl Sampler {
             v[9] = json_number(j, "tick_overruns").unwrap_or(f64::NAN);
             v[10] = json_number(j, "cpu_pct").unwrap_or(f64::NAN);
         }
-        v[7] = established_on(self.gateway_port).unwrap_or(f64::NAN);
+        v[7] = self.gateway_ports.iter().filter_map(|&p| established_on(p)).reduce(|a, b| a + b).unwrap_or(f64::NAN);
         let mut game_rejects = 0;
         if let Some(j) = &game {
             let total: u64 = ["packets_bad", "rate_limited", "auth_rejected"]
@@ -729,11 +787,15 @@ fn online_json(lobbies: &[(String, String)]) -> String {
         .iter()
         .map(|(name, url)| {
             let players = http_get(&format!("{url}/online"))
-                .and_then(|body| body.trim().strip_prefix("{\"online\":").and_then(|r| r.strip_suffix('}')).map(str::to_string))
+                .and_then(|body| {
+                    body.trim().strip_prefix("{\"online\":").and_then(|r| r.strip_suffix('}')).map(str::to_string)
+                })
                 .filter(|list| list.starts_with('['));
+            let status = http_get(&format!("{url}/status"));
+            let hosts = status.as_deref().and_then(hosts_array).unwrap_or("[]");
             match players {
-                Some(list) => format!("{{\"name\":{},\"ok\":true,\"players\":{list}}}", esc(name)),
-                None => format!("{{\"name\":{},\"ok\":false,\"players\":[]}}", esc(name)),
+                Some(list) => format!("{{\"name\":{},\"ok\":true,\"players\":{list},\"hosts\":{hosts}}}", esc(name)),
+                None => format!("{{\"name\":{},\"ok\":false,\"players\":[],\"hosts\":{hosts}}}", esc(name)),
             }
         })
         .collect();
@@ -792,8 +854,8 @@ fn main() -> std::io::Result<()> {
     println!(
         "server-monitor on http://{} (status {}, gateway port {}, units {}, {} minutes of history loaded)",
         args.listen,
-        if args.status.is_empty() { "-" } else { &args.status },
-        args.gateway_port,
+        if args.status.is_empty() { "-".to_string() } else { args.status.join(",") },
+        args.gateway_ports.iter().map(u16::to_string).collect::<Vec<_>>().join(","),
         args.units.join(" "),
         history.minutes.len()
     );
@@ -828,8 +890,12 @@ fn main() -> std::io::Result<()> {
 
     let mut sampler = Sampler::new(&args);
     let title = args.title.clone();
-    let hosts: String =
-        args.hosts.iter().map(|(name, port, path)| format!("{{\"name\":{},\"port\":{},\"path\":{}}}", esc(name), port, esc(path))).collect::<Vec<_>>().join(",");
+    let hosts: String = args
+        .hosts
+        .iter()
+        .map(|(name, port, path)| format!("{{\"name\":{},\"port\":{},\"path\":{}}}", esc(name), port, esc(path)))
+        .collect::<Vec<_>>()
+        .join(",");
     let s = shared.clone();
     std::thread::Builder::new().name("sampler".into()).spawn(move || {
         // A first reading soon after start (CPU needs two readings), then every SAMPLE_SECONDS.
@@ -855,6 +921,17 @@ fn main() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lobby_hosts_array() {
+        let st =
+            r#"{"matches":0,"hosts":[{"name":"a","ports":"8000-8049","running":1},{"name":"b","ports":"8050-8099"}]}"#;
+        assert_eq!(
+            super::hosts_array(st),
+            Some(r#"[{"name":"a","ports":"8000-8049","running":1},{"name":"b","ports":"8050-8099"}]"#)
+        );
+        assert_eq!(super::hosts_array(r#"{"matches":0}"#), None);
+    }
+
     use super::*;
 
     #[test]

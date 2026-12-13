@@ -126,7 +126,7 @@ function renderNow(n) {
     tile('Bellek', fmt(v.mem) + ' %', `${bytes(n.mem_used)} / ${bytes(n.mem_total)}`, memCls),
     tile('Maçtaki oyuncu', n.game_ok ? fmt(v.players) : '–', n.game_ok ? `${fmt(v.matches)} maç sürüyor` : 'durum okunamadı', n.game_ok ? '' : 'bad'),
     tile('Tarayıcı bağlantısı', fmt(v.conns), 'menüdekiler dahil'),
-    tile('Oyun sunucusu', n.game_ok ? fmt(v.game_cpu, 1) + ' %' : '–', g ? `işlemci · ${fmt(g.rss_mb)} MB bellek` : ''),
+    tile('Oyun sunucusu', n.game_ok ? fmt(v.game_cpu, 1) + ' %' : '–', g ? `işlemci${g.processes > 1 ? ' · ' + g.processes + ' süreç' : ''} · ${fmt(g.rss_mb)} MB bellek` : ''),
     tile('Tick süresi (p99)', n.game_ok && v.tick_p99_ms != null ? fmt(v.tick_p99_ms, 2) + ' ms' : '–', g ? `sınır 16,7 ms · ${fmt(v.overruns)} gecikme` : '', tickCls),
     tile('Ağ', rate((v.rx || 0) + (v.tx || 0)), `gelen ${rate(v.rx)} · giden ${rate(v.tx)}`),
     tile('Disk', n.disk_pct == null ? '–' : fmt(n.disk_pct) + ' %', n.disk_free == null ? '' : bytes(n.disk_free) + ' boş', diskCls),

@@ -54,6 +54,7 @@ footer{color:var(--dim);font-size:13px;margin-top:18px}
 .sev .v{color:var(--warn)}
 .chart .fig.bars{height:170px}
 @media(max-width:600px){.tile .v{font-size:23px}.ranges{margin-left:0}.hide-s{display:none}}
+.procs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}.proc{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid currentColor;opacity:.85}.proc.warn{color:var(--bad,#c33)}
 .hosts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px}
 .host{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
 .host h2{font-size:17px;margin:0 0 10px;font-weight:650}
@@ -118,6 +119,16 @@ function server(h, n) {
     '</div></div>';
 }
 
+// The match processes the lobby hands its matches to (lobby /status "hosts").
+function procs(hs) {
+  if (!hs.length) return '';
+  return '<div class="procs">' + hs.slice().sort((a, b) => String(a.ports).localeCompare(String(b.ports))).map(h => {
+    const age = h.last_heard_ms > 15000 ? ' · sessiz' : '';
+    const st = h.draining ? ' · boşaltılıyor' : '';
+    return `<span class="proc${age || st ? ' warn' : ''}" title="${esc(h.ip)} UDP ${esc(h.ports)}">${esc(h.name)} <b>${fmt(h.running)}/${fmt(h.capacity)}</b> maç${esc(st + age)}</span>`;
+  }).join('') + '</div>';
+}
+
 function games(list) {
   if (!list.length) return '<div class="empty">Bu sunucuya bağlı lobi yok (--lobbies).</div>';
   return list.map(g => {
@@ -127,7 +138,7 @@ function games(list) {
       `<table><thead><tr><th>Oyuncu</th><th class="n">Durum</th></tr></thead><tbody>` +
       ps.map(p => `<tr><td>${esc(p.name || '#' + p.id)}</td><td class="n"><span class="st ${esc(p.state)}">${esc(STATE[p.state] || p.state)}</span></td></tr>`).join('') +
       '</tbody></table>';
-    return `<div class="game">${head}${body}</div>`;
+    return `<div class="game">${head}${procs(g.hosts || [])}${body}</div>`;
   }).join('');
 }
 
