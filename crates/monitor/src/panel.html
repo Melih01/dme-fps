@@ -108,8 +108,9 @@ function renderNow(n) {
   document.title = $('#title').textContent;
   const hosts = n.hosts || [];
   $('#hosts').innerHTML = hosts.length < 2 ? '' : hosts.map(h => {
-    const here = String(h.port) === (location.port || (location.protocol === 'https:' ? '443' : '80'));
-    const url = `${location.protocol}//${location.hostname}:${h.port}/`;
+    const path = h.path || '/';
+    const here = String(h.port) === (location.port || (location.protocol === 'https:' ? '443' : '80')) && path === location.pathname;
+    const url = `${location.protocol}//${location.hostname}:${h.port}${path}`;
     return here ? `<button aria-pressed="true">${esc(h.name)}</button>` : `<a href="${esc(url)}"><button aria-pressed="false">${esc(h.name)}</button></a>`;
   }).join(' ');
   const v = n.v, g = n.game;

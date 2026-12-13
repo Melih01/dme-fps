@@ -11,6 +11,8 @@
 //!   GET /api/now           current values (JSON)
 //!   GET /api/history?range=1h|24h|7d
 //!   GET /api/security?range=1h|24h|7d   failed SSH logins, firewall drops, refused connections
+//!   GET /genel             overview: every host's summary and the players online in each game
+//!   GET /api/online        players online in each lobby of --lobbies (JSON)
 //!
 //! It listens on 127.0.0.1 only and has no login of its own: put it behind a reverse proxy that
 //! asks for a password (deploy/install-monitor.sh sets that up in Caddy). It never changes
@@ -25,9 +27,12 @@
 //!   --title "Skirmish"                      name shown on the panel
 //!   --gateway-units "dme-gateway@skirmish.service"   units whose "refused ..." log lines count
 //!   --no-journal                            do not read the systemd journal (security counters)
-//!   --hosts "Lobi=7790,Maç=7791"            links to the panels of other hosts, each opened on the
-//!                                           same address as this page with its own port (one
-//!                                           SSH forward per host, see docs/server-panel.md)
+//!   --hosts "Genel=7790/genel,Lobi=7790,Maç=7791"   links to the panels of other hosts (and the
+//!                                           overview), each opened on the same address as this
+//!                                           page with its own port and path (one SSH forward per
+//!                                           host, see docs/server-panel.md)
+//!   --lobbies "Skirmish=http://127.0.0.1:8092,RTS=http://127.0.0.1:8096"   lobby status servers
+//!                                           whose /online lists the players online (overview page)
 //!
 //! The security counters need read access to the journal (group systemd-journal or adm).
 
@@ -43,6 +48,7 @@ const SAMPLE_SECONDS: u64 = 10;
 const RECENT_POINTS: usize = 360; // 1 hour of 10-second points
 const MINUTE_POINTS: usize = 7 * 24 * 60; // 7 days of minutes
 const PANEL: &str = include_str!("panel.html");
+const OVERVIEW: &str = include_str!("genel.html");
 
 /// Values kept in the history, in this order (also the column order of the state file).
 const FIELDS: [&str; 11] =
@@ -73,7 +79,8 @@ struct Args {
     title: String,
     gateway_units: Vec<String>,
     journal: bool,
-    hosts: Vec<(String, u16)>,
+    hosts: Vec<(String, u16, String)>,
+    lobbies: Vec<(String, String)>,
 }
 
 fn parse_args() -> Args {
@@ -87,6 +94,7 @@ fn parse_args() -> Args {
         gateway_units: vec!["dme-gateway@*.service".into()],
         journal: true,
         hosts: Vec::new(),
+        lobbies: Vec::new(),
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -103,8 +111,18 @@ fn parse_args() -> Args {
                 a.hosts = value
                     .split(',')
                     .filter_map(|h| {
-                        let (name, port) = h.trim().rsplit_once('=')?;
-                        Some((name.trim().to_string(), port.trim().parse().ok()?))
+                        let (name, target) = h.trim().rsplit_once('=')?;
+                        let (port, path) = target.split_once('/').map_or((target, String::from("/")), |(p, rest)| (p, format!("/{rest}")));
+                        Some((name.trim().to_string(), port.trim().parse().ok()?, path))
+                    })
+                    .collect()
+            }
+            "--lobbies" => {
+                a.lobbies = value
+                    .split(',')
+                    .filter_map(|l| {
+                        let (name, url) = l.trim().split_once('=')?;
+                        Some((name.trim().to_string(), url.trim().trim_end_matches('/').to_string()))
                     })
                     .collect()
             }
@@ -684,6 +702,24 @@ struct Shared {
     now: Mutex<String>,
     history: Mutex<History>,
     security: Mutex<security::Security>,
+    lobbies: Vec<(String, String)>,
+}
+
+/// Players online in each lobby, read live from the lobbies' `/online`.
+fn online_json(lobbies: &[(String, String)]) -> String {
+    let games: Vec<String> = lobbies
+        .iter()
+        .map(|(name, url)| {
+            let players = http_get(&format!("{url}/online"))
+                .and_then(|body| body.trim().strip_prefix("{\"online\":").and_then(|r| r.strip_suffix('}')).map(str::to_string))
+                .filter(|list| list.starts_with('['));
+            match players {
+                Some(list) => format!("{{\"name\":{},\"ok\":true,\"players\":{list}}}", esc(name)),
+                None => format!("{{\"name\":{},\"ok\":false,\"players\":[]}}", esc(name)),
+            }
+        })
+        .collect();
+    format!("{{\"games\":[{}]}}", games.join(","))
 }
 
 fn respond(stream: &mut TcpStream, code: &str, kind: &str, body: &str) {
@@ -709,10 +745,13 @@ fn handle(mut stream: TcpStream, shared: &Shared) {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     match path {
         "/" | "/index.html" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", PANEL),
+        "/genel" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", OVERVIEW),
         "/api/now" => {
+            // Readable from the overview page of another host's panel (same address, other port).
             let body = shared.now.lock().unwrap().clone();
-            respond(&mut stream, "200 OK", "application/json", &body)
+            respond(&mut stream, "200 OK", "application/json\r\nAccess-Control-Allow-Origin: *", &body)
         }
+        "/api/online" => respond(&mut stream, "200 OK", "application/json", &online_json(&shared.lobbies)),
         "/api/security" => {
             let range = query.split('&').find_map(|kv| kv.strip_prefix("range=")).unwrap_or("1h");
             let body = shared.security.lock().unwrap().json(now_unix(), range, &esc);
@@ -743,6 +782,7 @@ fn main() -> std::io::Result<()> {
         now: Mutex::new("{}".into()),
         history: Mutex::new(history),
         security: Mutex::new(security::Security::default()),
+        lobbies: args.lobbies.clone(),
     });
     if args.journal {
         let s = shared.clone();
@@ -769,7 +809,7 @@ fn main() -> std::io::Result<()> {
     let mut sampler = Sampler::new(&args);
     let title = args.title.clone();
     let hosts: String =
-        args.hosts.iter().map(|(name, port)| format!("{{\"name\":{},\"port\":{}}}", esc(name), port)).collect::<Vec<_>>().join(",");
+        args.hosts.iter().map(|(name, port, path)| format!("{{\"name\":{},\"port\":{},\"path\":{}}}", esc(name), port, esc(path))).collect::<Vec<_>>().join(",");
     let s = shared.clone();
     std::thread::Builder::new().name("sampler".into()).spawn(move || {
         // A first reading soon after start (CPU needs two readings), then every SAMPLE_SECONDS.
