@@ -153,12 +153,12 @@ void fragment() {
 		vec3 grit = texture(asphalt, uv * 0.19).rgb;
 		albedo = grit * (0.45 + n1) * (0.7 + n2 * 0.5);
 		float pool = fbm(uv * 0.38 + 3.1) + 0.10 * (n2 - 0.5) - 0.28 * grit.r;
-		pool += 0.047 * (value_noise(uv * 3.2) + value_noise(uv * 13.0) - 1.0);
+		pool += 0.085 * (value_noise(uv * 3.2) + value_noise(uv * 13.0) - 1.0);
 		float track = abs(abs(uv.x + 0.18 * sin(uv.y * 0.42)) - 1.06);
 		float rubber = (1.0 - smoothstep(0.11, 0.17, track)) * smoothstep(0.3, 0.68, n2);
 		albedo *= 1.0 - 0.44 * rubber;
 		pool += 0.036 * rubber;
-		float puddle = smoothstep(0.46, 0.54, pool) * wet;
+		float puddle = smoothstep(0.48, 0.56, pool) * wet;
 		float damp = smoothstep(0.38, 0.6, pool) * wet;
 		albedo *= 1.0 - 0.45 * damp;
 		rough = mix(rough, 0.11, puddle);
@@ -168,6 +168,7 @@ void fragment() {
 		float lane = (1.0 - smoothstep(0.06, 0.09, abs(abs(uv.x) - 12.0))) * step(0.35, fract(uv.y / 4.0));
 		lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
 		lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15, fract(uv.y / 3.5));
+		lane += (1.0 - smoothstep(0.046, 0.075, abs(uv.x))) * step(0.34, fract(uv.y / 2.8));
 		lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
 		albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.66 * (0.4 + n1) * (1.0 - 0.65 * puddle));
 	}

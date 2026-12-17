@@ -302,6 +302,7 @@ faces = {
 
 level_json = json.dumps({
         "faces": faces,
+        "fittings": ["crate", "container", "barrier"],
         "props": props,
         "boxes": [{"m": m, "p": [round(v, 5) for v in c], "h": [round(v, 5) for v in h],
                    "q": [round(v, 6) for v in q], "solid": solid} for m, c, h, q, solid in boxes],

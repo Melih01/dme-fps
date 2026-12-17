@@ -6,6 +6,8 @@ The wide comparison uses the same 1320 × 660 WebGL camera for the previous revi
 
 ## Source assets
 
+The [second angle](lane.png) looks from (-1.1, 1.55, -14.9) toward (0, 1.3, 0) with the same lens. It shows the barrier and the stacked crates in the foreground on opposite sides of the lane.
+
 Each isolated reference was generated with ImageGen and submitted separately to Tripo Studio HD v2.5 with textures, PBR and a 20,000 triangle target. The panorama and asphalt detail texture were generated separately. Wetness, paint, atmosphere and lighting are applied at runtime. The Tripo asphalt slabs cover repaired loading bays while the continuous road uses a tiled surface shader.
 
 | Reference | Tripo model ID | Triangles | Instances |
@@ -28,7 +30,17 @@ Export GLB with 512 px textures for the crane, lamp, rail and column and 1024 px
 
 Keep identical GLBs and JPEGs under web/models and godot/models so each client can ship independently. Godot embeds textures during import. The web loader and its two utilities come from Three.js r187 under the license in web/vendor/three. Both clients consume the render-only props in level.json. Regenerate the layout with python crates/skirmish/level/make_level.py. A box index identifies a replaced visual. A value of -1 adds decoration. Keep the original boxes for impact tests. Low quality skips all GLBs.
 
-The 11 instanced groups have 150 placements and 543,818 triangles before culling. At medium quality the 11 GLBs and two JPEGs total 7.38 MB. High and ultra add 2.18 MB for six face textures, bringing the total to 9.55 MB per client. This is the transfer size before HTTP compression. Rendering cost depends on device, resolution, shadows and postprocessing.
+At medium quality, 11 instanced groups have 150 placements and 543,818 triangles before culling. The 11 GLBs and two JPEGs total 7.38 MB. High and ultra include six face textures and three hardware meshes for a total of 9.79 MB per client, 199 placements and 596,266 triangles. These figures exclude procedural geometry and HTTP compression. Rendering cost depends on device, resolution, shadows and postprocessing.
+
+## Blender hardware
+
+Run `blender --background --python art/depot/build_fittings.py` from the repository root with Blender 5.1 to regenerate both copies. These additions use vertex colors and a single metal material per mesh. They reuse the transforms of the Tripo props that replace boxes, skipping the distant containers. They receive shadows and have no collision shapes.
+
+| Mesh | Triangles per instance | Instances |
+| --- | ---: | ---: |
+| Crate corner plates and bolts | 992 | 25 |
+| Container posts, castings and door locks | 1,792 | 12 |
+| Barrier reflector housings and lenses | 512 | 12 |
 
 ## Surface detail
 

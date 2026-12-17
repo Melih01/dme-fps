@@ -193,13 +193,13 @@ void surface() {
     float pool = surfFbm(uv * 0.38 + 3.1) + 0.10 * (n2 - 0.5) - 0.28 * grit.r;
     shift += vec2(dFdx(grit.r), dFdy(grit.r)) * 0.6;
     // Depressed patches collect water. Break up their outlines at two scales.
-    pool += 0.047 * (surfNoise(uv * 3.2) + surfNoise(uv * 13.0) - 1.0);
+    pool += 0.085 * (surfNoise(uv * 3.2) + surfNoise(uv * 13.0) - 1.0);
     // Worn parallel tyre tracks follow the central freight lane.
     float track = abs(abs(uv.x + 0.18 * sin(uv.y * 0.42)) - 1.06);
     float rubber = (1.0 - smoothstep(0.11, 0.17, track)) * smoothstep(0.3, 0.68, n2);
     albedo *= 1.0 - 0.44 * rubber;
     pool += 0.036 * rubber;
-    float puddle = smoothstep(0.46, 0.54, pool) * uWet;
+    float puddle = smoothstep(0.48, 0.56, pool) * uWet;
     float damp = smoothstep(0.38, 0.6, pool) * uWet;
     albedo *= 1.0 - 0.45 * damp;
     rough = mix(rough, 0.11, puddle);
@@ -208,6 +208,7 @@ void surface() {
     float lane = (1.0 - smoothstep(0.06, 0.09, abs(abs(uv.x) - 12.0))) * step(0.35, fract(uv.y / 4.0));
     lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
     lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15,fract(uv.y / 3.5));
+    lane += (1.0 - smoothstep(0.046, 0.075, abs(uv.x))) * step(0.34, fract(uv.y / 2.8));
     lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
     albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.66 * (0.4 + n1) * (1.0 - 0.65 * puddle));
   }
@@ -226,7 +227,7 @@ void surface() {
 
 // Forward-scattered light in the port haze. Use the view ray so turning
 // away from the sun leaves the opposite side of the yard readable.
-const sunRay = new THREE.Vector3(0.34, 0.31, 1).normalize();
+const sunRay = new THREE.Vector3(0.39, 0.265, 1).normalize();
 function addHaze(shader) {
   shader.uniforms.uDaylight = { value: sunRay };
   shader.fragmentShader = 'uniform vec3 uDaylight;\n' + shader.fragmentShader.replace(
@@ -234,7 +235,7 @@ function addHaze(shader) {
       vec3 ray = (vec4(-normalize(vViewPosition), 0.0) * viewMatrix).xyz;
       float forwardLight = pow(max(dot(ray, uDaylight), 0.0), 20.0);
       float mist = smoothstep(1.0, 27.0, length(vViewPosition));
-      outgoingLight += vec3(0.32, 0.158, 0.062) * forwardLight * mist;
+      outgoingLight += vec3(0.235, 0.104, 0.038) * forwardLight * mist;
       #include <opaque_fragment>`);
 }
 
@@ -534,17 +535,25 @@ export class World {
       map.anisotropy = this.anisotropy;
       return map;
     };
+    const groups = this.quality > 0 ? { ...level.props } : {};
+    if (this.quality >= 2) {
+      for (const key of level.fittings ?? []) {
+        groups[key + '_fittings'] = groups[key].filter(item => item.box >= 0);
+      }
+    }
     await Promise.all([
       texture('sunset').then(map => { this.sky.material.uniforms.uSky.value = map; }),
       texture('asphalt').then(map => { asphaltUniform.value = map; }),
-      ...Object.entries(this.quality > 0 ? (level.props ?? {}) : {}).map(async ([name, items]) => {
+      ...Object.entries(groups).map(async ([name, items]) => {
         try {
           const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
           const asset = await new GLTFLoader().loadAsync(new URL('../models/' + name + '.glb', import.meta.url).href);
           const source = asset.scene.getObjectByProperty('isMesh', true);
           const mat = source.material;
-          mat.map.anisotropy = this.anisotropy;
-          if (!['lamp', 'crane'].includes(name)) {
+          const fitting = name.endsWith('_fittings');
+          if (fitting) mat.onBeforeCompile = addHaze;
+          if (mat.map) mat.map.anisotropy = this.anisotropy;
+          if (!fitting && !['lamp', 'crane'].includes(name)) {
             const face = this.quality >= 2 && level.faces?.[name];
             const image = face && await texture(name + '-face').catch(() => null);
             if (image) image.flipY = false;
@@ -556,13 +565,15 @@ export class World {
           }
           const batch = new THREE.InstancedMesh(source.geometry, mat, items.length);
           batch.name = name;
-          batch.castShadow = !['crane', 'lamp', 'ground'].includes(name);
+          batch.castShadow = !fitting && !['crane', 'lamp', 'ground'].includes(name);
           batch.receiveShadow = true;
           items.forEach(({ p, q, size, color, box }, i) => {
             batch.setMatrixAt(i, new THREE.Matrix4().compose(
               new THREE.Vector3(...p), new THREE.Quaternion(...q), new THREE.Vector3(...size)));
-            batch.setColorAt(i, new THREE.Color('#' + color));
-            if (box >= 0) detailed.add(box);
+            if (!fitting) {
+              batch.setColorAt(i, new THREE.Color('#' + color));
+              if (box >= 0) detailed.add(box);
+            }
           });
           this.scene.add(batch);
         } catch (error) {
@@ -631,8 +642,8 @@ export class World {
           float seamU = 0.24 + (azimuth - sign(azimuth) * 3.141593) / 6.283185;
           vec3 back = texture2D(uSky, vec2(seamU, min(0.98, v))).rgb;
           clouds = mix(clouds, back, smoothstep(2.62, 3.12, abs(azimuth)));
-          vec3 sky = mix(clouds, vec3(0.65,0.38,0.22), 0.045) * 1.2;
-          sky += vec3(1.0,0.53,0.17) * (pow(glare, 6600.0) * 29.0 + pow(glare, 48.0) * 2.1);
+          vec3 sky = mix(pow(clouds, vec3(1.13)), vec3(0.65,0.38,0.22), 0.045) * 1.2;
+          sky += vec3(1.0,0.53,0.17) * (pow(glare, 8700.0) * 36.0 + pow(glare, 105.0) * 1.35);
           gl_FragColor = vec4(mix(vec3(0.14,0.10,0.08), sky, smoothstep(-0.2,0.04,d.y)), 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -643,7 +654,7 @@ export class World {
     this.scene.add(dome);
     this.sky = dome;
     // captureReflections builds the environment once the panorama and meshes are ready.
-    this.scene.fog = new THREE.FogExp2(srgb(0.94, 0.72, 0.51), 0.014);
+    this.scene.fog = new THREE.FogExp2(srgb(0.94, 0.72, 0.51), 0.011);
   }
 
   _buildLights() {

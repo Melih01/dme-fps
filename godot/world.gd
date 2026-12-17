@@ -74,15 +74,20 @@ func build(level_quality: int) -> void:
 	add_child(body)
 	var replaced := {}
 	if quality > 0:
-		for key in level["props"]:
+		var groups: Dictionary = level["props"].duplicate()
+		if quality >= 2:
+			for source in level.get("fittings", []):
+				groups[source + "_fittings"] = groups[source].filter(func(item): return item.box >= 0)
+		for key in groups:
+			var fitting: bool = key.ends_with("_fittings")
 			var mesh := _prop_mesh("res://models/%s.glb" % key)
 			if not mesh:
 				continue
-			var items: Array = level["props"][key]
+			var items: Array = groups[key]
 			var batch := MultiMeshInstance3D.new()
 			var multi := MultiMesh.new()
 			multi.transform_format = MultiMesh.TRANSFORM_3D
-			multi.use_colors = true
+			multi.use_colors = not fitting
 			multi.mesh = mesh
 			multi.instance_count = items.size()
 			var mat := mesh.surface_get_material(0).duplicate() as StandardMaterial3D
@@ -92,10 +97,10 @@ func build(level_quality: int) -> void:
 				mat.emission_texture = mat.albedo_texture
 				mat.emission = Color(1.0, 0.8, 0.6)
 				mat.emission_energy_multiplier = 4.0
-			if key in ["lamp", "crane", "ground"]:
+			if fitting or key in ["lamp", "crane", "ground"]:
 				batch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			batch.multimesh = multi
-			if key in ["lamp", "crane"]:
+			if fitting or key in ["lamp", "crane"]:
 				batch.material_override = mat
 			else:
 				var detail := ShaderMaterial.new()
@@ -123,8 +128,9 @@ func build(level_quality: int) -> void:
 				var size: Array = item.size
 				var at := Transform3D(Basis(Quaternion(q[0], q[1], q[2], q[3])), Vector3(pos[0], pos[1], pos[2]))
 				multi.set_instance_transform(i, at.scaled_local(Vector3(size[0], size[1], size[2])))
-				multi.set_instance_color(i, Color.html(item.color).srgb_to_linear())
-				replaced[int(item.box)] = true
+				if not fitting:
+					multi.set_instance_color(i, Color.html(item.color).srgb_to_linear())
+					replaced[int(item.box)] = true
 			add_child(batch)
 	for index in level["boxes"].size():
 		var b: Dictionary = level["boxes"][index]
@@ -235,8 +241,8 @@ func _build_environment() -> void:
 	add_child(world_environment)
 
 	sun = DirectionalLight3D.new()
-	# Sun from the southwest, 31° above the horizon: long shadows fall across the central platform.
-	sun.rotation_degrees = Vector3(-16.36, 18.78, 0.0)
+	# Sun from the southwest, 14° above the horizon: long shadows fall across the central platform.
+	sun.rotation_degrees = Vector3(-13.87, 21.31, 0.0)
 	sun.light_color = Color(1.0, 0.8, 0.6)
 	sun.light_energy = 3.6
 	sun.light_angular_distance = 1.2
