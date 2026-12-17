@@ -1,4 +1,4 @@
-// A single shader for every map surface: texture-free, procedural material.
+// A single shader for every map surface: procedural detail and tiled asphalt.
 // Box local coordinates are in meters (meshes are built at real size), so patterns appear at the same
 // scale regardless of box size and stay axis-aligned on rotated boxes.
 shader_type spatial;
@@ -15,6 +15,7 @@ uniform float corrugation_freq = 22.0;
 uniform float panel = 0.0;
 uniform float dirt : hint_range(0.0, 1.0) = 0.3;
 // Puddles (floor): smooth, reflective patches.
+uniform sampler2D asphalt : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float wet : hint_range(0.0, 1.0) = 0.0;
 uniform float speckle : hint_range(0.0, 1.0) = 0.0;
 // Yellow-black hazard stripes.
@@ -136,16 +137,25 @@ void fragment() {
 	}
 
 	if (wet > 0.0 && top) {
-		float puddle = smoothstep(0.5, 0.62, fbm(uv * 0.16 + 3.1)) * wet;
-		float damp = smoothstep(0.38, 0.6, fbm(uv * 0.16 + 3.1)) * wet;
+		vec3 grit = texture(asphalt, uv * 0.19).rgb;
+		albedo = grit * (0.45 + n1) * (0.7 + n2 * 0.5);
+		float pool = fbm(uv * 0.38 + 3.1) + 0.10 * (n2 - 0.5) - 0.28 * grit.r;
+		float track = abs(abs(uv.x + 0.18 * sin(uv.y * 0.42)) - 1.06);
+		float rubber = (1.0 - smoothstep(0.11, 0.17, track)) * smoothstep(0.3, 0.68, n2);
+		albedo *= 1.0 - 0.44 * rubber;
+		pool += 0.036 * rubber;
+		float puddle = smoothstep(0.46, 0.54, pool) * wet;
+		float damp = smoothstep(0.38, 0.6, pool) * wet;
 		albedo *= 1.0 - 0.45 * damp;
-		rough = mix(rough, 0.04, puddle);
+		rough = mix(rough, 0.11, puddle);
 		rough = mix(rough, 0.45, damp * (1.0 - puddle));
 		normal_shift *= 1.0 - puddle;
 		// Faded lane markings on the floor.
 		float lane = (1.0 - smoothstep(0.06, 0.09, abs(abs(uv.x) - 12.0))) * step(0.35, fract(uv.y / 4.0));
 		lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
-		albedo = mix(albedo, vec3(0.75, 0.68, 0.45), clamp(lane, 0.0, 1.0) * 0.55 * (0.4 + n1) * (1.0 - puddle));
+		lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15, fract(uv.y / 3.5));
+		lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
+		albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.55 * (0.4 + n1) * (1.0 - puddle));
 	}
 
 	vec3 n = normalize(local_normal + normal_shift);

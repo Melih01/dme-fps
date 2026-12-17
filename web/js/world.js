@@ -1,6 +1,6 @@
 // Map visuals: meshes from the boxes in `level.json`, lights, sky and atmosphere.
-// Three.js counterpart of `world.gd` and `surface.gdshader` in the Godot client: surfaces are
-// untextured, patterns are generated in the shader. Collision lives in the simulation (WebAssembly);
+// Three.js counterpart of `world.gd` and `surface.gdshader` in the Godot client: meshes and
+// procedural surface details share the same layout. Collision lives in the simulation (WebAssembly);
 // rays are cast against these meshes only to find the normal of the surface a tracer hits.
 import * as THREE from 'three';
 
@@ -10,7 +10,7 @@ const MATERIALS = {
   wall: { base: [0.46, 0.44, 0.41], alt: [0.34, 0.33, 0.32], rough: 0.88, noise: 0.7, panel: 3, dirt: 0.75, speckle: 0.4 },
   trim: { base: [0.1, 0.1, 0.11], alt: [0.06, 0.06, 0.07], rough: 0.7, stripes: 0.85, dirt: 0.5 },
   deck: { base: [0.27, 0.29, 0.31], alt: [0.2, 0.21, 0.23], rough: 0.42, metal: 0.75, noise: 1.6, panel: 1.25, dirt: 0.3, corrugation: 0.5, corrFreq: 38 , wear: 0.7 },
-  steel: { base: [0.17, 0.18, 0.2], alt: [0.11, 0.12, 0.13], rough: 0.4, metal: 0.85, noise: 2, dirt: 0.35 , wear: 0.8 },
+  steel: { base: [0.35, 0.32, 0.29], alt: [0.20, 0.16, 0.13], rough: 0.5, metal: 0.68, noise: 2, dirt: 0.35 , wear: 0.8 },
   ramp: { base: [0.3, 0.31, 0.33], alt: [0.22, 0.23, 0.24], rough: 0.45, metal: 0.7, noise: 1.5, corrugation: 0.55, corrFreq: 34, dirt: 0.3 , wear: 0.7 },
   barrier: { base: [0.45, 0.43, 0.4], alt: [0.35, 0.34, 0.32], rough: 0.9, noise: 1.2, dirt: 0.8, speckle: 0.5 },
   container_red: { base: [0.5, 0.1, 0.07], alt: [0.36, 0.08, 0.06], rough: 0.5, metal: 0.35, corrugation: 0.75, dirt: 0.6 , wear: 0.9 },
@@ -79,6 +79,7 @@ varying float vSurfEdge;
 varying vec2 vSurfWorldXZ;
 uniform float uWear;
 uniform sampler2D uContact;
+uniform sampler2D uAsphalt;
 uniform vec3 uBase;
 uniform vec3 uAlt;
 uniform float uRough;
@@ -159,7 +160,7 @@ void surface() {
   }
   if (uStripes > 0.0) {
     float band = step(0.5, fract((uv.x + uv.y) * 1.3));
-    albedo = mix(albedo, mix(vec3(0.9, 0.62, 0.08), vec3(0.03), band) * (0.8 + 0.3 * n2), uStripes);
+    albedo = mix(albedo, mix(vec3(0.9, 0.62, 0.08), vec3(0.03), band) * (0.55 + 0.4 * n2), uStripes * smoothstep(0.22, 0.62, n2));
   }
   // Edge wear: paint thins on bevels, the lighter base shows through and the surface gets shinier.
   float edge = smoothstep(0.08, 0.22, vSurfEdge) * uWear * (0.55 + 0.45 * n2);
@@ -174,16 +175,26 @@ void surface() {
     metal *= 1.0 - grime;
   }
   if (uWet > 0.0 && top) {
-    float pool = surfFbm(uv * 0.16 + 3.1);
-    float puddle = smoothstep(0.5, 0.62, pool) * uWet;
+    vec3 grit = texture2D(uAsphalt, uv * 0.19).rgb;
+    albedo = grit * (0.45 + n1) * (0.7 + n2 * 0.5);
+    float pool = surfFbm(uv * 0.38 + 3.1) + 0.10 * (n2 - 0.5) - 0.28 * grit.r;
+    shift += vec2(dFdx(grit.r), dFdy(grit.r)) * 0.6;
+    // Worn parallel tyre tracks follow the central freight lane.
+    float track = abs(abs(uv.x + 0.18 * sin(uv.y * 0.42)) - 1.06);
+    float rubber = (1.0 - smoothstep(0.11, 0.17, track)) * smoothstep(0.3, 0.68, n2);
+    albedo *= 1.0 - 0.44 * rubber;
+    pool += 0.036 * rubber;
+    float puddle = smoothstep(0.46, 0.54, pool) * uWet;
     float damp = smoothstep(0.38, 0.6, pool) * uWet;
     albedo *= 1.0 - 0.45 * damp;
-    rough = mix(rough, 0.04, puddle);
+    rough = mix(rough, 0.11, puddle);
     rough = mix(rough, 0.45, damp * (1.0 - puddle));
     shift *= 1.0 - puddle;
     float lane = (1.0 - smoothstep(0.06, 0.09, abs(abs(uv.x) - 12.0))) * step(0.35, fract(uv.y / 4.0));
     lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
-    albedo = mix(albedo, vec3(0.75, 0.68, 0.45), clamp(lane, 0.0, 1.0) * 0.55 * (0.4 + n1) * (1.0 - puddle));
+    lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15,fract(uv.y / 3.5));
+    lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
+    albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.55 * (0.4 + n1) * (1.0 - puddle));
   }
   // Contact shadow (without screen-space work): on the ground, a pre-drawn soft shadow map at
   // the base of boxes; on vertical surfaces, darkening near the ground.
@@ -197,6 +208,48 @@ void surface() {
   surfShift = vSurfTu * shift.x + vSurfTv * shift.y;
 }
 `;
+
+// Break up blurred atlas texels at close range. Sample in metres along the
+// dominant face so the grain stays the same size on a crate and a container.
+function addSurfaceDetail(material, name) {
+  material.onBeforeCompile = shader => {
+    shader.uniforms.uDetail = asphaltUniform;
+    shader.uniforms.uTimber = { value: name === 'crate' };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vDetail; varying vec3 vObject;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vObject = position;
+        vec3 local = position * vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+        vec3 face = abs(normal);
+        vec2 patchUV = face.y > max(face.x, face.z) ? local.xz : (face.x > face.z ? local.zy : local.xy);
+        vDetail = vec3(patchUV, (instanceMatrix * vec4(position, 1.0)).y);`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vDetail; varying vec3 vObject; uniform sampler2D uDetail; uniform bool uTimber;')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        float grain = texture2D(uDetail, vDetail.xy * 0.55).r;
+        float patina = texture2D(uDetail, vDetail.xy * 0.12).r;
+        diffuseColor.rgb *= clamp(0.68 + grain * 2.4 + patina * 1.5, 0.63, 1.55);
+        if (uTimber && abs(vObject.y) < 0.39) {
+          vec2 uv = abs(vObject.x) > abs(vObject.z) ? vObject.zy : vObject.xy;
+          uv.x *= abs(vObject.x) > abs(vObject.z) ? -sign(vObject.x) : sign(vObject.z);
+          float fibres = texture2D(uDetail, uv * vec2(1.75, 0.11)).r;
+          diffuseColor.rgb *= clamp(0.84 + 2.25 * fibres, 0.8, 1.4);
+          // Weathered shipping stencil on the recessed planks.
+          float wear = smoothstep(0.025, 0.11, grain + 0.3 * patina);
+          float stripe = step(abs(uv.x + 0.28), 0.036) * step(abs(uv.y), 0.36);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.35, 0.035), stripe * wear);
+          vec2 mark = vec2(abs(uv.x + 0.135) - 0.034, uv.y - 0.21);
+          float shaft = step(abs(mark.x), 0.012) * step(abs(mark.y), 0.044);
+          float tip = step(0.032, mark.y) * step(mark.y + 1.5 * abs(mark.x), 0.075);
+          float line = step(abs(uv.x + 0.135), 0.068) * step(abs(mark.y + 0.06), 0.008);
+          diffuseColor.rgb *= 1.0 - 0.9 * max(line, max(shaft, tip)) * wear;
+        }
+        diffuseColor.rgb *= mix(0.49, 1.0, smoothstep(0.0, 0.38, vDetail.z));`);
+  };
+  material.customProgramCacheKey = () => 'depot-detail';
+}
+
+const asphaltUniform = { value: null };
 
 function surfaceMaterial(spec) {
   const uniforms = {
@@ -216,6 +269,7 @@ function surfaceMaterial(spec) {
     uBump: { value: spec.bump ?? 0.25 },
     uWear: { value: spec.wear ?? 0.5 },
     uContact: contactUniform,
+    uAsphalt: asphaltUniform,
   };
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff });
   if (spec.emissive) {
@@ -346,9 +400,9 @@ export class World {
     this.solids = [];
     this.materials = {};
     this.raycaster = new THREE.Raycaster();
-    // Sun from the southwest, 31° above the horizon (same rotation as in Godot).
-    this.sunDirection = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(THREE.MathUtils.degToRad(-31), THREE.MathUtils.degToRad(128), 0, 'YXZ'));
-    this._buildSky(renderer);
+    this.sunDirection = new THREE.Vector3(-0.34, -0.31, -1).normalize();
+    this.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    this._buildSky();
     this._buildLights();
   }
 
@@ -361,34 +415,46 @@ export class World {
     const level = await (await fetch(url)).json();
     this.spawns = level.spawns;
     const detailed = new Set();
-    if (this.quality > 0) {
-      await Promise.all(['crate', 'barrier'].map(async name => {
-        const boxes = level.boxes.filter(b => b.m === name);
-        if (!boxes.length) return;
+    const textures = new THREE.TextureLoader();
+    const texture = async name => {
+      const map = await textures.loadAsync(new URL('../models/' + name + '.jpg', import.meta.url).href);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.wrapS = map.wrapT = THREE.MirroredRepeatWrapping;
+      map.anisotropy = this.anisotropy;
+      return map;
+    };
+    await Promise.all([
+      texture('sunset').then(map => { this.sky.material.uniforms.uSky.value = map; }),
+      texture('asphalt').then(map => { asphaltUniform.value = map; }),
+      ...Object.entries(this.quality > 0 ? (level.props ?? {}) : {}).map(async ([name, items]) => {
         try {
           const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
           const asset = await new GLTFLoader().loadAsync(new URL('../models/' + name + '.glb', import.meta.url).href);
           const source = asset.scene.getObjectByProperty('isMesh', true);
-          const batch = new THREE.InstancedMesh(source.geometry, source.material, boxes.length);
+          const mat = source.material;
+          mat.map.anisotropy = this.anisotropy;
+          if (!['lamp', 'crane'].includes(name)) addSurfaceDetail(mat, name);
+          if (name === 'lamp') {
+            mat.emissiveMap = mat.map;
+            mat.emissive.setRGB(4, 2.4, 1.2);
+          }
+          const batch = new THREE.InstancedMesh(source.geometry, mat, items.length);
           batch.name = name;
-          batch.castShadow = batch.receiveShadow = true;
-          boxes.forEach((b, i) => {
-            // Each GLB is a centered unit cube with the long side along X.
-            const transform = new THREE.Matrix4().compose(
-              new THREE.Vector3(...b.p), new THREE.Quaternion(...b.q),
-              new THREE.Vector3(...b.h).multiplyScalar(2));
-            if (b.h[2] > b.h[0]) transform.multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2));
-            batch.setMatrixAt(i, transform);
+          batch.castShadow = !['crane', 'lamp', 'ground'].includes(name);
+          batch.receiveShadow = true;
+          items.forEach(({ p, q, size, color, box }, i) => {
+            batch.setMatrixAt(i, new THREE.Matrix4().compose(
+              new THREE.Vector3(...p), new THREE.Quaternion(...q), new THREE.Vector3(...size)));
+            batch.setColorAt(i, new THREE.Color('#' + color));
+            if (box >= 0) detailed.add(box);
           });
-          batch.instanceMatrix.needsUpdate = true;
           this.scene.add(batch);
-          detailed.add(name);
         } catch (error) {
           console.warn('Using procedural ' + name, error);
         }
-      }));
-    }
-    for (const b of level.boxes) {
+      }),
+    ]);
+    for (const [index, b] of level.boxes.entries()) {
       const mesh = new THREE.Mesh(chamferBox(b.h[0] * 2, b.h[1] * 2, b.h[2] * 2, BEVELS[b.m] ?? 0.03), this.material(b.m));
       mesh.position.set(b.p[0], b.p[1], b.p[2]);
       mesh.quaternion.set(b.q[0], b.q[1], b.q[2], b.q[3]);
@@ -397,82 +463,74 @@ export class World {
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       // Keep the original boxes as inexpensive ray targets for impact effects.
-      mesh.visible = !detailed.has(b.m);
+      mesh.visible = !detailed.has(index);
+      if (b.m === 'wall' && this.scene.getObjectByName('wall')) {
+        // Recess the opaque backing so the relief on each panel stays visible.
+        const backing = mesh.clone();
+        if (b.h[0] < b.h[2]) backing.scale.x = 0.62;
+        else backing.scale.z = 0.62;
+        backing.updateMatrix();
+        this.scene.add(backing);
+        mesh.visible = false;
+      }
       this.scene.add(mesh);
       if (b.solid) this.solids.push(mesh);
     }
     // At low quality only the longest-range lights are on.
     const lights = [...level.lights].sort((a, b) => b.range - a.range).slice(0, this.quality === 0 ? 5 : level.lights.length);
     for (const l of lights) {
-      const light = new THREE.PointLight(srgb(l.color[0], l.color[1], l.color[2]), l.energy * 14, l.range, 1.7);
+      const light = new THREE.PointLight(srgb(l.color[0], l.color[1], l.color[2]), l.energy * 2.6, l.range, 1.7);
       light.position.set(l.p[0], l.p[1], l.p[2]);
       this.scene.add(light);
       // Halo around pole lamps, as if dust in the air scatters the light.
       if (l.range >= 12) {
-        const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTexture(), color: srgb(l.color[0], l.color[1], l.color[2]).multiplyScalar(0.55), blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+        const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: softTexture(), color: srgb(l.color[0], l.color[1], l.color[2]).multiplyScalar(0.28), blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
         halo.position.set(l.p[0], l.p[1] + 0.2, l.p[2]);
-        halo.scale.setScalar(4.2);
+        halo.scale.setScalar(1.65);
         this.scene.add(halo);
       }
     }
     this._buildContactMap(level.boxes);
-    this._buildSkyline();
+    if (!this.scene.getObjectByName('crane')) this._buildSkyline();
     this.scene.updateMatrixWorld(true);
   }
 
-  _buildSky(renderer) {
-    const top = srgb(0.13, 0.24, 0.5);
-    const horizon = srgb(0.98, 0.66, 0.45);
+  _buildSky() {
     const material = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: { uTop: { value: top }, uHorizon: { value: horizon }, uGround: { value: srgb(0.03, 0.035, 0.05) }, uSun: { value: this.sunDirection.clone().negate() } },
-      vertexShader: 'varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      side: THREE.BackSide, depthWrite: false, fog: false,
+      uniforms: { uSky: { value: null }, uSun: { value: this.sunDirection.clone().negate() } },
+      vertexShader: 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
       fragmentShader: /* glsl */ `
         varying vec3 vDir;
-        uniform vec3 uTop; uniform vec3 uHorizon; uniform vec3 uGround; uniform vec3 uSun;
-        float skyHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-        float skyNoise(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(mix(skyHash(i), skyHash(i + vec2(1.0, 0.0)), u.x), mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), u.x), u.y); }
-        float skyFbm(vec2 p) { float sum = 0.0; float amp = 0.5; for (int i = 0; i < 5; i++) { sum += amp * skyNoise(p); p = p * 2.07 + vec2(11.3, 5.9); amp *= 0.5; } return sum; }
+        uniform sampler2D uSky;
+        uniform vec3 uSun;
         void main() {
           vec3 d = normalize(vDir);
-          float up = max(d.y, 0.0);
-          vec3 sky = mix(uHorizon, uTop, 1.0 - pow(1.0 - up, 5.0));
-          vec3 ground = mix(vec3(0.55, 0.3, 0.2), uGround, clamp(-d.y * 6.0, 0.0, 1.0));
-          vec3 color = d.y >= 0.0 ? sky : ground;
-          float s = max(dot(d, normalize(uSun)), 0.0);
-          if (d.y > 0.0) {
-            // Thin clouds near the horizon, glowing on the sun-facing side, and sparse stars overhead.
-            vec2 uv = d.xz / (d.y + 0.12) * 0.9;
-            float cover = smoothstep(0.46, 0.8, skyFbm(uv + 3.0)) * smoothstep(0.0, 0.16, d.y) * (1.0 - 0.6 * smoothstep(0.5, 1.0, d.y));
-            vec3 lit = mix(vec3(0.13, 0.11, 0.18), vec3(1.0, 0.5, 0.28), 0.12 + 0.88 * pow(s, 2.5));
-            color = mix(color, lit, cover * 0.8);
-            float star = step(0.9984, skyHash(floor(d.xz / (d.y + 0.35) * 240.0))) * smoothstep(0.3, 0.75, d.y) * (1.0 - cover);
-            color += vec3(0.7, 0.8, 1.0) * star * 0.6;
-          }
-          color += vec3(1.0, 0.72, 0.45) * (pow(s, 900.0) * 14.0 + pow(s, 24.0) * 0.35);
-          gl_FragColor = vec4(color, 1.0);
+          float azimuth = atan(d.x * uSun.z - d.z * uSun.x, dot(d.xz, uSun.xz));
+          float v = 0.505 + asin(clamp(d.y, 0.0, 1.0)) * 0.55;
+          vec3 clouds = texture2D(uSky, vec2(0.5 + azimuth / 6.283185, min(0.98, v))).rgb;
+          float glare = max(dot(d, uSun), 0.0);
+          // Crossfade across the back seam without stretching the panorama.
+          float seamU = 0.24 + (azimuth - sign(azimuth) * 3.141593) / 6.283185;
+          vec3 back = texture2D(uSky, vec2(seamU, min(0.98, v))).rgb;
+          clouds = mix(clouds, back, smoothstep(2.62, 3.12, abs(azimuth)));
+          vec3 sky = mix(clouds, vec3(0.65,0.38,0.22), 0.045) * 1.2;
+          sky += vec3(1.0,0.53,0.17) * (pow(glare, 6600.0) * 29.0 + pow(glare, 48.0) * 2.1);
+          gl_FragColor = vec4(mix(vec3(0.14,0.10,0.08), sky, smoothstep(-0.2,0.04,d.y)), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }`,
     });
     const dome = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 16), material);
     dome.frustumCulled = false;
     this.scene.add(dome);
     this.sky = dome;
-    // Ambient light and reflections from the sky (wet ground, metals).
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const skyScene = new THREE.Scene();
-    skyScene.add(new THREE.Mesh(dome.geometry, material));
-    this.environment = pmrem.fromScene(skyScene, 0.03).texture;
-    this.scene.environment = this.environment;
-    this.scene.environmentIntensity = 1.0;
-    pmrem.dispose();
-    this.scene.fog = new THREE.FogExp2(srgb(0.6, 0.5, 0.48), 0.0075);
+    // captureReflections builds the environment once the panorama and meshes are ready.
+    this.scene.fog = new THREE.FogExp2(srgb(0.94, 0.72, 0.51), 0.014);
   }
 
   _buildLights() {
-    const sun = new THREE.DirectionalLight(srgb(1.0, 0.8, 0.6), 3.4);
+    const sun = new THREE.DirectionalLight(srgb(1.0, 0.75, 0.50), 6.8);
     sun.position.copy(this.sunDirection).multiplyScalar(-70);
     sun.castShadow = true;
     const size = this.quality >= 2 ? 4096 : this.quality === 1 ? 2048 : 1024;
@@ -484,12 +542,12 @@ export class World {
     sun.shadow.radius = 2.5;
     this.scene.add(sun, sun.target);
     this.sun = sun;
-    // Fill light: cool, shadowless light from opposite the sun.
-    const fill = new THREE.DirectionalLight(srgb(0.5, 0.65, 1.0), 0.7);
+    // Soft reflected light keeps shadowed faces readable.
+    const fill = new THREE.DirectionalLight(srgb(1.0, 0.86, 0.72), 0.55);
     fill.position.copy(new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(THREE.MathUtils.degToRad(-38), THREE.MathUtils.degToRad(-52), 0, 'YXZ'))).multiplyScalar(-50);
     this.scene.add(fill);
     this.fill = fill;
-    this.hemisphere = new THREE.HemisphereLight(srgb(0.45, 0.55, 0.85), srgb(0.42, 0.3, 0.24), 1.25);
+    this.hemisphere = new THREE.HemisphereLight(srgb(0.45, 0.55, 0.85), srgb(0.64, 0.47, 0.34), 1.18);
     this.scene.add(this.hemisphere);
   }
 
@@ -575,6 +633,7 @@ export class World {
     const pmrem = new THREE.PMREMGenerator(renderer);
     this.environment = pmrem.fromCubemap(target.texture).texture;
     this.scene.environment = this.environment;
+    this.scene.environmentIntensity = 0.39;
     pmrem.dispose();
     target.dispose();
     return this.environment;

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skirmish · Depot</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#121415;color:#f0ede6;font:16px system-ui}main{width:min(96%,1420px);margin:2rem auto}header,nav,footer{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}header,footer{justify-content:space-between}h1{font-size:1.35rem}button,a{color:inherit;background:#292c2e;border:none;padding:.65rem .95rem;border-radius:5px;font:inherit;text-decoration:none;cursor:pointer}button[aria-pressed=true]{background:#efaf54;color:#191c1b}figure{position:relative;margin:1rem 0;--cut:50%;background:#222}img{width:100%;display:block}#left{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--cut)) 0 0)}i{position:absolute;top:0;bottom:0;left:var(--cut);border-left:2px solid white;box-shadow:0 0 6px #0008}i:before{content:'↔';position:absolute;top:50%;transform:translate(-50%,-50%);background:#fff;color:#121415;border-radius:50%;padding:.5rem .65rem}input{position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0;cursor:ew-resize}figure:focus-within{outline:2px solid #efaf54}footer{color:#c2c2ba;font-size:.9rem}
+</style>
+<main>
+<header><h1>SKIRMISH / DEPOT</h1><nav><button data-file="before.png" aria-pressed="true">Önceki sürüm</button><button data-file="yard.png" aria-pressed="false">Konsept</button><button data-file="godot.png" aria-pressed="false">Godot 4.5</button><a href="gameplay.png">Maç görüntüsü ↗</a></nav></header>
+<figure>
+<img src="after.png" alt="Yeni web sahnesi">
+<img id="left" src="before.png" alt="Önceki sürüm">
+<i></i><input type="range" min="0" max="100" value="50" aria-label="Karşılaştırma çizgisini taşı">
+</figure>
+<footer><span id="label">Önceki sürüm</span><span>Çizgiyi sürükle veya ok tuşlarını kullan</span><span>Yeni web sahnesi</span></footer>
+</main>
+<script>
+const figure = document.querySelector('figure');
+const slider = document.querySelector('input');
+const reference = document.querySelector('#left');
+slider.oninput = () => figure.style.setProperty('--cut', slider.value + '%');
+for (const button of document.querySelectorAll('button')) {
+  button.onclick = () => {
+    reference.src = button.dataset.file;
+    reference.alt = document.querySelector('#label').textContent = button.textContent;
+    for (const item of document.querySelectorAll('button')) item.setAttribute('aria-pressed', String(item === button));
+  };
+}
+</script>
+</html>

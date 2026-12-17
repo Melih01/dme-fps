@@ -13,7 +13,7 @@ const MATERIALS := {
 	"wall": {"base_color": Color(0.46, 0.44, 0.41), "alt_color": Color(0.34, 0.33, 0.32), "roughness_base": 0.88, "noise_scale": 0.7, "panel": 3.0, "dirt": 0.75, "speckle": 0.4},
 	"trim": {"base_color": Color(0.1, 0.1, 0.11), "alt_color": Color(0.06, 0.06, 0.07), "roughness_base": 0.7, "stripes": 0.85, "dirt": 0.5},
 	"deck": {"base_color": Color(0.27, 0.29, 0.31), "alt_color": Color(0.2, 0.21, 0.23), "roughness_base": 0.42, "metallic_base": 0.75, "noise_scale": 1.6, "panel": 1.25, "dirt": 0.3, "corrugation": 0.5, "corrugation_freq": 38.0},
-	"steel": {"base_color": Color(0.17, 0.18, 0.2), "alt_color": Color(0.11, 0.12, 0.13), "roughness_base": 0.4, "metallic_base": 0.85, "noise_scale": 2.0, "dirt": 0.35},
+	"steel": {"base_color": Color(0.35, 0.32, 0.29), "alt_color": Color(0.20, 0.16, 0.13), "roughness_base": 0.5, "metallic_base": 0.68, "noise_scale": 2.0, "dirt": 0.35},
 	"ramp": {"base_color": Color(0.3, 0.31, 0.33), "alt_color": Color(0.22, 0.23, 0.24), "roughness_base": 0.45, "metallic_base": 0.7, "noise_scale": 1.5, "corrugation": 0.55, "corrugation_freq": 34.0, "dirt": 0.3},
 	"barrier": {"base_color": Color(0.45, 0.43, 0.4), "alt_color": Color(0.35, 0.34, 0.32), "roughness_base": 0.9, "noise_scale": 1.2, "dirt": 0.8, "speckle": 0.5},
 	"container_red": {"base_color": Color(0.5, 0.1, 0.07), "alt_color": Color(0.36, 0.08, 0.06), "roughness_base": 0.5, "metallic_base": 0.35, "corrugation": 0.75, "dirt": 0.6},
@@ -47,6 +47,8 @@ func _material(name: String) -> ShaderMaterial:
 		material.shader = SURFACE
 		for key in MATERIALS[name]:
 			material.set_shader_parameter(key, MATERIALS[name][key])
+		if name == "ground":
+			material.set_shader_parameter("asphalt", preload("res://models/asphalt.jpg"))
 		_materials[name] = material
 	return _materials[name]
 
@@ -70,28 +72,66 @@ func build(level_quality: int) -> void:
 	var body := StaticBody3D.new()
 	body.name = "LevelBody"
 	add_child(body)
-	var props := {}
+	var replaced := {}
 	if quality > 0:
-		props["crate"] = _prop_mesh("res://models/crate.glb")
-		props["barrier"] = _prop_mesh("res://models/barrier.glb")
-	for b in level["boxes"]:
+		for key in level["props"]:
+			var mesh := _prop_mesh("res://models/%s.glb" % key)
+			if not mesh:
+				continue
+			var items: Array = level["props"][key]
+			var batch := MultiMeshInstance3D.new()
+			var multi := MultiMesh.new()
+			multi.transform_format = MultiMesh.TRANSFORM_3D
+			multi.use_colors = true
+			multi.mesh = mesh
+			multi.instance_count = items.size()
+			var mat := mesh.surface_get_material(0).duplicate() as StandardMaterial3D
+			mat.vertex_color_use_as_albedo = true
+			if key == "lamp":
+				mat.emission_enabled = true
+				mat.emission_texture = mat.albedo_texture
+				mat.emission = Color(1.0, 0.8, 0.6)
+				mat.emission_energy_multiplier = 4.0
+			if key in ["lamp", "crane", "ground"]:
+				batch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			batch.multimesh = multi
+			if key in ["lamp", "crane"]:
+				batch.material_override = mat
+			else:
+				var detail := ShaderMaterial.new()
+				detail.shader = preload("res://depot_prop.gdshader")
+				detail.set_shader_parameter("paint", mat.albedo_texture)
+				detail.set_shader_parameter("packed_rm", mat.roughness_texture)
+				detail.set_shader_parameter("relief", mat.normal_texture)
+				detail.set_shader_parameter("grit", preload("res://models/asphalt.jpg"))
+				detail.set_shader_parameter("timber", key == "crate")
+				batch.material_override = detail
+			batch.name = key
+			for i in items.size():
+				var item: Dictionary = items[i]
+				var pos: Array = item.p
+				var q: Array = item.q
+				var size: Array = item.size
+				var at := Transform3D(Basis(Quaternion(q[0], q[1], q[2], q[3])), Vector3(pos[0], pos[1], pos[2]))
+				multi.set_instance_transform(i, at.scaled_local(Vector3(size[0], size[1], size[2])))
+				multi.set_instance_color(i, Color.html(item.color).srgb_to_linear())
+				replaced[int(item.box)] = true
+			add_child(batch)
+	for index in level["boxes"].size():
+		var b: Dictionary = level["boxes"][index]
 		var half := Vector3(b["h"][0], b["h"][1], b["h"][2])
 		var at := Transform3D(Basis(Quaternion(b["q"][0], b["q"][1], b["q"][2], b["q"][3])), Vector3(b["p"][0], b["p"][1], b["p"][2]))
-		var instance := MeshInstance3D.new()
-		instance.transform = at
-		if props.get(b["m"]):
-			instance.mesh = props[b["m"]]
-			# Centered unit meshes have their longest side along local X.
-			instance.transform = at.scaled_local(half * 2.0)
-			if half.z > half.x:
-				instance.transform = instance.transform.rotated_local(Vector3.UP, PI / 2.0)
-		else:
+		if not replaced.has(index):
+			var instance := MeshInstance3D.new()
+			instance.transform = at
+			if b["m"] == "wall" and quality > 0:
+				instance.scale = Vector3(0.62, 1, 1) if half.x < half.z else Vector3(1, 1, 0.62)
 			instance.mesh = SkirmishShapes.chamfer_box(half * 2.0, BEVELS.get(b["m"], 0.03))
 			instance.material_override = _material(b["m"])
-		instance.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-		if b["m"] == "lamp":
-			instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(instance)
+			instance.gi_mode = GeometryInstance3D.GI_MODE_STATIC
+			if b["m"] == "lamp":
+				instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(instance)
 		if b["solid"]:
 			var shape := CollisionShape3D.new()
 			var box := BoxShape3D.new()
@@ -117,21 +157,15 @@ func build(level_quality: int) -> void:
 		light.distance_fade_begin = 30.0
 		light.distance_fade_length = 10.0
 		add_child(light)
-	_build_skyline()
+	if quality == 0:
+		_build_skyline()
 
 
 ## Sunset: low, warm sun; cool sky fill; light volumetric fog.
 func _build_environment() -> void:
-	var sky_material := ProceduralSkyMaterial.new()
-	sky_material.sky_top_color = Color(0.13, 0.24, 0.5)
-	sky_material.sky_horizon_color = Color(0.98, 0.66, 0.45)
-	sky_material.sky_curve = 0.12
-	sky_material.sky_energy_multiplier = 1.0
-	sky_material.ground_bottom_color = Color(0.03, 0.035, 0.05)
-	sky_material.ground_horizon_color = Color(0.55, 0.3, 0.2)
-	sky_material.ground_curve = 0.05
-	sky_material.sun_angle_max = 24.0
-	sky_material.sun_curve = 0.08
+	var sky_material := ShaderMaterial.new()
+	sky_material.shader = preload("res://depot_sky.gdshader")
+	sky_material.set_shader_parameter("panorama", preload("res://models/sunset.jpg"))
 	var sky := Sky.new()
 	sky.sky_material = sky_material
 	environment = Environment.new()
@@ -139,7 +173,7 @@ func _build_environment() -> void:
 	environment.sky = sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	environment.ambient_light_sky_contribution = 1.0
-	environment.ambient_light_energy = 1.6
+	environment.ambient_light_energy = 0.85
 	environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	environment.tonemap_mode = Environment.TONE_MAPPER_AGX
 	environment.tonemap_exposure = 1.2
@@ -169,7 +203,7 @@ func _build_environment() -> void:
 		environment.ssr_fade_out = 2.0
 		environment.ssr_depth_tolerance = 0.3
 		environment.volumetric_fog_enabled = true
-		environment.volumetric_fog_density = 0.007
+		environment.volumetric_fog_density = 0.0035
 		environment.volumetric_fog_albedo = Color(0.95, 0.85, 0.78)
 		environment.volumetric_fog_anisotropy = 0.45
 		environment.volumetric_fog_length = 70.0
@@ -193,9 +227,9 @@ func _build_environment() -> void:
 
 	sun = DirectionalLight3D.new()
 	# Sun from the southwest, 31° above the horizon: long shadows fall across the central platform.
-	sun.rotation_degrees = Vector3(-31.0, 128.0, 0.0)
+	sun.rotation_degrees = Vector3(-16.36, 18.78, 0.0)
 	sun.light_color = Color(1.0, 0.8, 0.6)
-	sun.light_energy = 2.2
+	sun.light_energy = 3.6
 	sun.light_angular_distance = 1.2
 	sun.light_volumetric_fog_energy = 0.45
 	sun.shadow_enabled = true
@@ -209,7 +243,7 @@ func _build_environment() -> void:
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-38.0, -52.0, 0.0)
 	fill.light_color = Color(0.5, 0.65, 1.0)
-	fill.light_energy = 0.42
+	fill.light_energy = 0.68
 	fill.light_specular = 0.2
 	fill.shadow_enabled = false
 	fill.light_volumetric_fog_energy = 0.0
