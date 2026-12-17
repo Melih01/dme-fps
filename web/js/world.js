@@ -360,6 +360,34 @@ export class World {
   async load(url) {
     const level = await (await fetch(url)).json();
     this.spawns = level.spawns;
+    const detailed = new Set();
+    if (this.quality > 0) {
+      await Promise.all(['crate', 'barrier'].map(async name => {
+        const boxes = level.boxes.filter(b => b.m === name);
+        if (!boxes.length) return;
+        try {
+          const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+          const asset = await new GLTFLoader().loadAsync(new URL('../models/' + name + '.glb', import.meta.url).href);
+          const source = asset.scene.getObjectByProperty('isMesh', true);
+          const batch = new THREE.InstancedMesh(source.geometry, source.material, boxes.length);
+          batch.name = name;
+          batch.castShadow = batch.receiveShadow = true;
+          boxes.forEach((b, i) => {
+            // Each GLB is a centered unit cube with the long side along X.
+            const transform = new THREE.Matrix4().compose(
+              new THREE.Vector3(...b.p), new THREE.Quaternion(...b.q),
+              new THREE.Vector3(...b.h).multiplyScalar(2));
+            if (b.h[2] > b.h[0]) transform.multiply(new THREE.Matrix4().makeRotationY(Math.PI / 2));
+            batch.setMatrixAt(i, transform);
+          });
+          batch.instanceMatrix.needsUpdate = true;
+          this.scene.add(batch);
+          detailed.add(name);
+        } catch (error) {
+          console.warn('Using procedural ' + name, error);
+        }
+      }));
+    }
     for (const b of level.boxes) {
       const mesh = new THREE.Mesh(chamferBox(b.h[0] * 2, b.h[1] * 2, b.h[2] * 2, BEVELS[b.m] ?? 0.03), this.material(b.m));
       mesh.position.set(b.p[0], b.p[1], b.p[2]);
@@ -368,6 +396,8 @@ export class World {
       mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
+      // Keep the original boxes as inexpensive ray targets for impact effects.
+      mesh.visible = !detailed.has(b.m);
       this.scene.add(mesh);
       if (b.solid) this.solids.push(mesh);
     }

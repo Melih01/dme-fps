@@ -51,6 +51,17 @@ func _material(name: String) -> ShaderMaterial:
 	return _materials[name]
 
 
+func _prop_mesh(path: String) -> Mesh:
+	var scene := load(path) as PackedScene
+	if not scene:
+		return null
+	var root := scene.instantiate()
+	var source := root.find_child("*", true, false) as MeshInstance3D
+	var mesh := source.mesh if source else null
+	root.free()
+	return mesh
+
+
 func build(level_quality: int) -> void:
 	quality = level_quality
 	var level: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://level.json"))
@@ -59,13 +70,24 @@ func build(level_quality: int) -> void:
 	var body := StaticBody3D.new()
 	body.name = "LevelBody"
 	add_child(body)
+	var props := {}
+	if quality > 0:
+		props["crate"] = _prop_mesh("res://models/crate.glb")
+		props["barrier"] = _prop_mesh("res://models/barrier.glb")
 	for b in level["boxes"]:
 		var half := Vector3(b["h"][0], b["h"][1], b["h"][2])
 		var at := Transform3D(Basis(Quaternion(b["q"][0], b["q"][1], b["q"][2], b["q"][3])), Vector3(b["p"][0], b["p"][1], b["p"][2]))
 		var instance := MeshInstance3D.new()
-		instance.mesh = SkirmishShapes.chamfer_box(half * 2.0, BEVELS.get(b["m"], 0.03))
 		instance.transform = at
-		instance.material_override = _material(b["m"])
+		if props.get(b["m"]):
+			instance.mesh = props[b["m"]]
+			# Centered unit meshes have their longest side along local X.
+			instance.transform = at.scaled_local(half * 2.0)
+			if half.z > half.x:
+				instance.transform = instance.transform.rotated_local(Vector3.UP, PI / 2.0)
+		else:
+			instance.mesh = SkirmishShapes.chamfer_box(half * 2.0, BEVELS.get(b["m"], 0.03))
+			instance.material_override = _material(b["m"])
 		instance.gi_mode = GeometryInstance3D.GI_MODE_STATIC
 		if b["m"] == "lamp":
 			instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
