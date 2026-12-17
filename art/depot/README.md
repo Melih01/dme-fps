@@ -1,8 +1,8 @@
 # Depot art and model inventory
 
-[Interactive comparison](compare.html) · [Concept](yard.png) · [Previous scene](before.png) · [Current scene](after.png) · [Godot Forward+](godot.png) � [Offline match](gameplay.png)
+[Interactive comparison](compare.html) · [Concept](yard.png) · [Previous scene](before.png) · [Current scene](after.png) · [Godot Forward+](godot.png) · [Offline match](gameplay.png)
 
-The comparison uses the same 1320 × 660 WebGL camera for the previous revision (b79d939) and this one. Both use quality 2, a 53° vertical FOV, eye (-1.9, 1.55, -13.45) and target (0, 1.33, 0). The Godot capture uses the same camera in an isolated 4.5 Forward+ scene with the project rendering settings. The separate match capture includes the normal first-person camera, postprocessing, HUD and weapon. The concept is art direction. The two renders keep the original solid barriers, ramps, spawn positions and sightlines.
+The wide comparison uses the same 1320 × 660 WebGL camera for the previous revision (b79d939) and this one. Both use quality 2, a 53° vertical FOV, eye (-1.9, 1.55, -13.45) and target (0, 1.33, 0). The Godot capture uses the same camera in an isolated 4.5 Forward+ scene with the project rendering settings. The separate match capture includes the normal first-person camera, postprocessing, HUD and weapon. The three detail comparisons use 6e89314 as the baseline, matching camera positions and a 2:1 aspect ratio. The concept is art direction. The two renders keep the original solid barriers, ramps, spawn positions and sightlines.
 
 ## Source assets
 
@@ -28,4 +28,10 @@ Export GLB with 512 px textures for the crane, lamp, rail and column and 1024 px
 
 Keep identical GLBs and JPEGs under web/models and godot/models so each client can ship independently. Godot embeds textures during import. The web loader and its two utilities come from Three.js r187 under the license in web/vendor/three. Both clients consume the render-only props in level.json. Regenerate the layout with python crates/skirmish/level/make_level.py. A box index identifies a replaced visual. A value of -1 adds decoration. Keep the original boxes for impact tests. Low quality skips all GLBs.
 
-The 11 instanced groups have 150 placements and 543,818 triangles before culling. The models and two JPEGs together total 7.38 MB per client. This is the transfer size before HTTP compression. Rendering cost depends on device, resolution, shadows and postprocessing.
+The 11 instanced groups have 150 placements and 543,818 triangles before culling. At medium quality the 11 GLBs and two JPEGs total 7.38 MB. High and ultra add 2.18 MB for six face textures, bringing the total to 9.55 MB per client. This is the transfer size before HTTP compression. Rendering cost depends on device, resolution, shadows and postprocessing.
+
+## Surface detail
+
+The six *-face.jpg files are JPEG encodings of the original isolated references. The face quads in make_level.py describe the corners in source pixels, from left to right on each row. Both renderers sample these regions in object space and fade to the Tripo texture at bevels. Normal and roughness maps remain active. The container, barrier and ramp have been adjusted inside their unit bounds to flatten warped edges and keep contact with the deck or pavement.
+
+The web client reflects the scene in the wet road at high and ultra quality. The 640 × 360 reflection target updates at most 30 times per second and is reprojected using the capture camera between updates. Lower quality settings retain the static environment probe. Godot Forward+ uses screen-space reflections and volumetric fog.

@@ -241,11 +241,19 @@ for i, (m, p, h, q, solid) in enumerate(boxes):
         for j in range(8):
             u = (j - 3.5) * 6.25
             x_wall = h[0] < h[2]
-            at = (p[0] - math.copysign(0.44, p[0]), 3.5, u) if x_wall else (u, 3.5, p[2] - math.copysign(0.44, p[2]))
+            center = p[0] if x_wall else p[2]
+            inset = center - math.copysign(0.44, center)
+            at = (inset, 3.5, u) if x_wall else (u, 3.5, inset)
             yaw = (90 if x_wall else 0) + (180 if p[0] + p[2] > 0 else 0)
             prop("wall", at, (6.46, 7, 0.23), quat((0, 1, 0), yaw))
 
 # Cover the underside joints and support the deck's edges. Visual only.
+# Seat the side rails on stringers and fill the horizontal joint at the crest.
+for side in (-1, 1):
+    box("steel", (side * 4.98, 2.225, 0), (0.14, 0.145, 1.7), solid=False)
+    for z in (-1.59, 1.59):
+        box("steel", (side * (5 + RUN / 2 + 0.05), DECK_Y / 2 - 0.09, z),
+            (LENGTH / 2, 0.19, 0.115), roll=-side * ANGLE, solid=False)
 for z in (-3.88, 3.88):
     box("steel", (0, 2.21, z), (5, 0.185, 0.11), solid=False)
     for y in (2.04, 2.38):
@@ -275,7 +283,25 @@ for sign in (-1, 1):
              (6, 2.6, 2.4), color=list(paint.values())[j % 4])
 
 
+# Pixel corners of the flat faces in the isolated references sent to Tripo.
+# The shader samples inside these quads, leaving bevels to the original PBR atlas.
+def face(axis, width, height, top, bottom, gain):
+    def uv(row):
+        return [round(value / extent, 6) for value, extent in zip(row, (width, height) * 2)]
+    return {"axis": axis, "top": uv(top), "bottom": uv(bottom), "gain": gain}
+
+
+faces = {
+    "crate": face("sides", 1254, 1254, (26, 183, 970, 228), (35, 1147, 957, 1222), 0.80),
+    "barrier": face("front", 1774, 887, (31, 94, 1606, 244), (43, 627, 1576, 851), 0.95),
+    "container": face("front", 1672, 941, (27, 174, 1294, 87), (26, 766, 1297, 878), 0.90),
+    "wall": face("front", 1536, 1024, (34, 94, 1428, 226), (28, 946, 1433, 841), 0.86),
+    "deck": face("top", 1254, 1254, (418, 383, 1219, 488), (35, 622, 892, 805), 1.0),
+    "ramp": face("top", 1774, 887, (26, 450, 1442, 155), (386, 682, 1745, 314), 1.0),
+}
+
 level_json = json.dumps({
+        "faces": faces,
         "props": props,
         "boxes": [{"m": m, "p": [round(v, 5) for v in c], "h": [round(v, 5) for v in h],
                    "q": [round(v, 6) for v in q], "solid": solid} for m, c, h, q, solid in boxes],

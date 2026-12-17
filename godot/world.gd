@@ -13,7 +13,7 @@ const MATERIALS := {
 	"wall": {"base_color": Color(0.46, 0.44, 0.41), "alt_color": Color(0.34, 0.33, 0.32), "roughness_base": 0.88, "noise_scale": 0.7, "panel": 3.0, "dirt": 0.75, "speckle": 0.4},
 	"trim": {"base_color": Color(0.1, 0.1, 0.11), "alt_color": Color(0.06, 0.06, 0.07), "roughness_base": 0.7, "stripes": 0.85, "dirt": 0.5},
 	"deck": {"base_color": Color(0.27, 0.29, 0.31), "alt_color": Color(0.2, 0.21, 0.23), "roughness_base": 0.42, "metallic_base": 0.75, "noise_scale": 1.6, "panel": 1.25, "dirt": 0.3, "corrugation": 0.5, "corrugation_freq": 38.0},
-	"steel": {"base_color": Color(0.35, 0.32, 0.29), "alt_color": Color(0.20, 0.16, 0.13), "roughness_base": 0.5, "metallic_base": 0.68, "noise_scale": 2.0, "dirt": 0.35},
+	"steel": {"steel": true, "base_color": Color(0.35, 0.32, 0.29), "alt_color": Color(0.20, 0.16, 0.13), "roughness_base": 0.5, "metallic_base": 0.68, "noise_scale": 2.0, "dirt": 0.35},
 	"ramp": {"base_color": Color(0.3, 0.31, 0.33), "alt_color": Color(0.22, 0.23, 0.24), "roughness_base": 0.45, "metallic_base": 0.7, "noise_scale": 1.5, "corrugation": 0.55, "corrugation_freq": 34.0, "dirt": 0.3},
 	"barrier": {"base_color": Color(0.45, 0.43, 0.4), "alt_color": Color(0.35, 0.34, 0.32), "roughness_base": 0.9, "noise_scale": 1.2, "dirt": 0.8, "speckle": 0.5},
 	"container_red": {"base_color": Color(0.5, 0.1, 0.07), "alt_color": Color(0.36, 0.08, 0.06), "roughness_base": 0.5, "metallic_base": 0.35, "corrugation": 0.75, "dirt": 0.6},
@@ -47,7 +47,7 @@ func _material(name: String) -> ShaderMaterial:
 		material.shader = SURFACE
 		for key in MATERIALS[name]:
 			material.set_shader_parameter(key, MATERIALS[name][key])
-		if name == "ground":
+		if name in ["ground", "steel"]:
 			material.set_shader_parameter("asphalt", preload("res://models/asphalt.jpg"))
 		_materials[name] = material
 	return _materials[name]
@@ -104,7 +104,16 @@ func build(level_quality: int) -> void:
 				detail.set_shader_parameter("packed_rm", mat.roughness_texture)
 				detail.set_shader_parameter("relief", mat.normal_texture)
 				detail.set_shader_parameter("grit", preload("res://models/asphalt.jpg"))
-				detail.set_shader_parameter("timber", key == "crate")
+				detail.set_shader_parameter("repair", key == "ground")
+				if quality >= 2 and level["faces"].has(key):
+					var face: Dictionary = level["faces"][key]
+					var axis := ["front", "sides", "top"].find(face.axis) + 1
+					detail.set_shader_parameter("projection", axis)
+					detail.set_shader_parameter("face_image", load("res://models/%s-face.jpg" % key))
+					detail.set_shader_parameter("gain", face.gain)
+					for row in ["top", "bottom"]:
+						var v: Array = face[row]
+						detail.set_shader_parameter(row + "_row", Vector4(v[0], v[1], v[2], v[3]))
 				batch.material_override = detail
 			batch.name = key
 			for i in items.size():

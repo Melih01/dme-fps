@@ -774,6 +774,7 @@ function frame(now) {
   fx.update(delta, camera.position);
   camera.getWorldDirection(tmp.a);
   sfx.listen(camera.position, tmp.a, camera.up);
+  world.road?.update(renderer, scene, camera, world.floor, now);
   if (composer) {
     composer.render(delta);
   } else {

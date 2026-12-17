@@ -10,7 +10,7 @@ const MATERIALS = {
   wall: { base: [0.46, 0.44, 0.41], alt: [0.34, 0.33, 0.32], rough: 0.88, noise: 0.7, panel: 3, dirt: 0.75, speckle: 0.4 },
   trim: { base: [0.1, 0.1, 0.11], alt: [0.06, 0.06, 0.07], rough: 0.7, stripes: 0.85, dirt: 0.5 },
   deck: { base: [0.27, 0.29, 0.31], alt: [0.2, 0.21, 0.23], rough: 0.42, metal: 0.75, noise: 1.6, panel: 1.25, dirt: 0.3, corrugation: 0.5, corrFreq: 38 , wear: 0.7 },
-  steel: { base: [0.35, 0.32, 0.29], alt: [0.20, 0.16, 0.13], rough: 0.5, metal: 0.68, noise: 2, dirt: 0.35 , wear: 0.8 },
+  steel: { steel: true, base: [0.35, 0.32, 0.29], alt: [0.20, 0.16, 0.13], rough: 0.5, metal: 0.68, noise: 2, dirt: 0.35 , wear: 0.8 },
   ramp: { base: [0.3, 0.31, 0.33], alt: [0.22, 0.23, 0.24], rough: 0.45, metal: 0.7, noise: 1.5, corrugation: 0.55, corrFreq: 34, dirt: 0.3 , wear: 0.7 },
   barrier: { base: [0.45, 0.43, 0.4], alt: [0.35, 0.34, 0.32], rough: 0.9, noise: 1.2, dirt: 0.8, speckle: 0.5 },
   container_red: { base: [0.5, 0.1, 0.07], alt: [0.36, 0.08, 0.06], rough: 0.5, metal: 0.35, corrugation: 0.75, dirt: 0.6 , wear: 0.9 },
@@ -78,6 +78,7 @@ varying float vSurfWorldY;
 varying float vSurfEdge;
 varying vec2 vSurfWorldXZ;
 uniform float uWear;
+uniform bool uSteel;
 uniform sampler2D uContact;
 uniform sampler2D uAsphalt;
 uniform vec3 uBase;
@@ -174,11 +175,25 @@ void surface() {
     rough = mix(rough, 0.95, grime);
     metal *= 1.0 - grime;
   }
+  if (uSteel && !top) {
+    float oxide = texture2D(uAsphalt, uv * vec2(0.27, 0.54)).r;
+    float seam = abs(fract(uv.x / 1.25 + 0.5) - 0.5) * 1.25;
+    float rust = smoothstep(0.54, 0.78, n2 + oxide);
+    albedo = mix(albedo, vec3(0.25, 0.075, 0.019), rust * 0.78);
+    albedo *= (0.62 + 4.2 * oxide) * mix(0.38, 1.0, smoothstep(0.002, 0.009, seam));
+    rough = mix(rough, 0.88, rust);
+    vec2 offset = vec2(seam - 0.046, abs(uv.y) - 0.102);
+    float bolt = 1.0 - smoothstep(0.015, 0.022, length(offset));
+    albedo = mix(albedo, vec3(0.36, 0.32, 0.24), bolt);
+    shift += (offset * 22.0) * bolt;
+  }
   if (uWet > 0.0 && top) {
     vec3 grit = texture2D(uAsphalt, uv * 0.19).rgb;
     albedo = grit * (0.45 + n1) * (0.7 + n2 * 0.5);
     float pool = surfFbm(uv * 0.38 + 3.1) + 0.10 * (n2 - 0.5) - 0.28 * grit.r;
     shift += vec2(dFdx(grit.r), dFdy(grit.r)) * 0.6;
+    // Depressed patches collect water. Break up their outlines at two scales.
+    pool += 0.047 * (surfNoise(uv * 3.2) + surfNoise(uv * 13.0) - 1.0);
     // Worn parallel tyre tracks follow the central freight lane.
     float track = abs(abs(uv.x + 0.18 * sin(uv.y * 0.42)) - 1.06);
     float rubber = (1.0 - smoothstep(0.11, 0.17, track)) * smoothstep(0.3, 0.68, n2);
@@ -194,7 +209,7 @@ void surface() {
     lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
     lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15,fract(uv.y / 3.5));
     lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
-    albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.55 * (0.4 + n1) * (1.0 - puddle));
+    albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.66 * (0.4 + n1) * (1.0 - 0.65 * puddle));
   }
   // Contact shadow (without screen-space work): on the ground, a pre-drawn soft shadow map at
   // the base of boxes; on vertical surfaces, darkening near the ground.
@@ -209,12 +224,32 @@ void surface() {
 }
 `;
 
+// Forward-scattered light in the port haze. Use the view ray so turning
+// away from the sun leaves the opposite side of the yard readable.
+const sunRay = new THREE.Vector3(0.34, 0.31, 1).normalize();
+function addHaze(shader) {
+  shader.uniforms.uDaylight = { value: sunRay };
+  shader.fragmentShader = 'uniform vec3 uDaylight;\n' + shader.fragmentShader.replace(
+    '#include <opaque_fragment>', `
+      vec3 ray = (vec4(-normalize(vViewPosition), 0.0) * viewMatrix).xyz;
+      float forwardLight = pow(max(dot(ray, uDaylight), 0.0), 20.0);
+      float mist = smoothstep(1.0, 27.0, length(vViewPosition));
+      outgoingLight += vec3(0.32, 0.158, 0.062) * forwardLight * mist;
+      #include <opaque_fragment>`);
+}
+
 // Break up blurred atlas texels at close range. Sample in metres along the
 // dominant face so the grain stays the same size on a crate and a container.
-function addSurfaceDetail(material, name) {
+function addSurfaceDetail(material, face, image, patch) {
   material.onBeforeCompile = shader => {
+    addHaze(shader);
     shader.uniforms.uDetail = asphaltUniform;
-    shader.uniforms.uTimber = { value: name === 'crate' };
+    if (face) {
+      shader.uniforms.uFace = { value: image };
+      shader.uniforms.uTopRow = { value: new THREE.Vector4(...face.top) };
+      shader.uniforms.uBottomRow = { value: new THREE.Vector4(...face.bottom) };
+      shader.uniforms.uGain = { value: face.gain };
+    }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vDetail; varying vec3 vObject;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -224,34 +259,90 @@ function addSurfaceDetail(material, name) {
         vec2 patchUV = face.y > max(face.x, face.z) ? local.xz : (face.x > face.z ? local.zy : local.xy);
         vDetail = vec3(patchUV, (instanceMatrix * vec4(position, 1.0)).y);`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vDetail; varying vec3 vObject; uniform sampler2D uDetail; uniform bool uTimber;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vDetail; varying vec3 vObject; uniform sampler2D uDetail; uniform sampler2D uFace; uniform vec4 uTopRow, uBottomRow; uniform float uGain;')
       .replace('#include <map_fragment>', `#include <map_fragment>
         float grain = texture2D(uDetail, vDetail.xy * 0.55).r;
         float patina = texture2D(uDetail, vDetail.xy * 0.12).r;
         diffuseColor.rgb *= clamp(0.68 + grain * 2.4 + patina * 1.5, 0.63, 1.55);
-        if (uTimber && abs(vObject.y) < 0.39) {
-          vec2 uv = abs(vObject.x) > abs(vObject.z) ? vObject.zy : vObject.xy;
-          uv.x *= abs(vObject.x) > abs(vObject.z) ? -sign(vObject.x) : sign(vObject.z);
-          float fibres = texture2D(uDetail, uv * vec2(1.75, 0.11)).r;
-          diffuseColor.rgb *= clamp(0.84 + 2.25 * fibres, 0.8, 1.4);
-          // Weathered shipping stencil on the recessed planks.
-          float wear = smoothstep(0.025, 0.11, grain + 0.3 * patina);
-          float stripe = step(abs(uv.x + 0.28), 0.036) * step(abs(uv.y), 0.36);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.35, 0.035), stripe * wear);
-          vec2 mark = vec2(abs(uv.x + 0.135) - 0.034, uv.y - 0.21);
-          float shaft = step(abs(mark.x), 0.012) * step(abs(mark.y), 0.044);
-          float tip = step(0.032, mark.y) * step(mark.y + 1.5 * abs(mark.x), 0.075);
-          float line = step(abs(uv.x + 0.135), 0.068) * step(abs(mark.y + 0.06), 0.008);
-          diffuseColor.rgb *= 1.0 - 0.9 * max(line, max(shaft, tip)) * wear;
-        }
-        diffuseColor.rgb *= mix(0.49, 1.0, smoothstep(0.0, 0.38, vDetail.z));`);
+        #ifdef DEPOT_FACE
+          vec3 a = abs(vObject);
+          vec2 panel = vec2(vObject.x * sign(vObject.z), -vObject.y);
+          float edge = a.z - max(a.x, a.y);
+          #ifdef DEPOT_SIDES
+            if (a.x > a.z) {
+              panel.x = -vObject.z * sign(vObject.x);
+              edge = a.x - max(a.z, a.y);
+            }
+          #endif
+          #ifdef DEPOT_TOP
+            panel = vObject.xz;
+            edge = vObject.y - max(a.x, a.z);
+          #endif
+          vec4 row = mix(uTopRow, uBottomRow, clamp(panel.y + 0.5, 0.0, 1.0));
+          vec2 coord = mix(row.xy, row.zw, clamp(panel.x + 0.5, 0.0, 1.0));
+          vec3 paint = texture2D(uFace, coord).rgb * uGain;
+          diffuseColor.rgb = mix(diffuseColor.rgb, paint, 0.91 * smoothstep(-0.008, 0.04, edge));
+        #endif
+        #ifdef DEPOT_PATCH
+          vec3 gravel = texture2D(uDetail, vDetail.xy * 0.24).rgb;
+          diffuseColor.rgb = mix(diffuseColor.rgb, gravel * 1.25, 0.81);
+        #else
+          diffuseColor.rgb *= mix(0.49, 1.0, smoothstep(0.0, 0.38, vDetail.z));
+        #endif`);
   };
-  material.customProgramCacheKey = () => 'depot-detail';
+  if (face) {
+    material.defines.DEPOT_FACE = 1;
+    material.defines['DEPOT_' + face.axis.toUpperCase()] = 1;
+  }
+  if (patch) material.defines.DEPOT_PATCH = 1;
+  material.customProgramCacheKey = () => 'depot-detail-' + (patch ? 'patch' : face?.axis ?? 'base');
 }
 
 const asphaltUniform = { value: null };
 
-function surfaceMaterial(spec) {
+// Mirror the view about the asphalt plane. Reproject the previous capture
+// between updates instead of rendering the entire level twice every frame.
+class RoadReflection {
+  constructor() {
+    this.buffer = new THREE.WebGLRenderTarget(640, 360, { type: THREE.HalfFloatType });
+    this.eye = new THREE.PerspectiveCamera();
+    this.matrix = new THREE.Matrix4().multiplyScalar(0);
+    this.last = -Infinity;
+  }
+
+  update(renderer, scene, camera, floor, now) {
+    if (now - this.last < 1000 / 30 || !floor) return;
+    this.last = now;
+    const eye = this.eye;
+    eye.position.copy(camera.position);
+    eye.position.y *= -1;
+    eye.quaternion.copy(camera.quaternion);
+    eye.quaternion.x *= -1;
+    eye.quaternion.z *= -1;
+    eye.projectionMatrix.copy(camera.projectionMatrix);
+    eye.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
+    eye.updateMatrixWorld();
+    this.matrix.multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse);
+    const target = renderer.getRenderTarget();
+    const shadows = renderer.shadowMap.autoUpdate;
+    const clear = renderer.autoClear;
+    const visible = floor.visible;
+    try {
+      floor.visible = false;
+      renderer.autoClear = true;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.setRenderTarget(this.buffer);
+      renderer.render(scene, eye);
+    } finally {
+      renderer.setRenderTarget(target);
+      renderer.autoClear = clear;
+      renderer.shadowMap.autoUpdate = shadows;
+      floor.visible = visible;
+    }
+  }
+}
+
+function surfaceMaterial(spec, mirror) {
   const uniforms = {
     uBase: { value: srgb(...spec.base) },
     uAlt: { value: srgb(...spec.alt) },
@@ -267,6 +358,7 @@ function surfaceMaterial(spec) {
     uSpeckle: { value: spec.speckle ?? 0 },
     uStripes: { value: spec.stripes ?? 0 },
     uBump: { value: spec.bump ?? 0.25 },
+    uSteel: { value: !!spec.steel },
     uWear: { value: spec.wear ?? 0.5 },
     uContact: contactUniform,
     uAsphalt: asphaltUniform,
@@ -277,7 +369,26 @@ function surfaceMaterial(spec) {
     material.emissiveIntensity = spec.emissiveIntensity ?? 1;
   }
   material.onBeforeCompile = (shader) => {
+    addHaze(shader);
     Object.assign(shader.uniforms, uniforms);
+    if (mirror) {
+      shader.uniforms.uRoad = { value: mirror.buffer.texture };
+      shader.uniforms.uProjection = { value: mirror.matrix };
+      shader.fragmentShader = 'uniform sampler2D uRoad; uniform mat4 uProjection;\n' + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+        if (vSurfTop > 0.5 && surfRough < 0.43) {
+          vec4 clip = uProjection * vec4(vSurfWorldXZ.x, 0.0, vSurfWorldXZ.y, 1.0);
+          vec2 projected = 0.5 + 0.5 * clip.xy / max(clip.w, 0.001);
+          vec2 limit = min(projected, 1.0 - projected);
+          float mask = smoothstep(0.0, 0.055, min(limit.x, limit.y)) * step(0.01, clip.w);
+          float fresnel = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);
+          float water = 1.0 - smoothstep(0.11, 0.43, surfRough);
+          vec2 ripple = texture2D(uAsphalt, vSurfWorldXZ * 0.27).rg - 0.08;
+          vec3 reflected = texture2D(uRoad, projected + ripple * vec2(0.014, 0.048)).rgb;
+          outgoingLight = mix(outgoingLight, reflected, mask * water * (0.14 + 0.59 * fresnel));
+        }
+        #include <opaque_fragment>`);
+    }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${SURFACE_PARS_VERTEX}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${SURFACE_VERTEX}`);
@@ -288,8 +399,7 @@ function surfaceMaterial(spec) {
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = surfMetal;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + surfShift);');
   };
-  // All surface materials share one program; they differ only in uniform values.
-  material.customProgramCacheKey = () => 'skirmish-surface';
+  material.customProgramCacheKey = () => mirror ? 'depot-road' : 'skirmish-surface';
   return material;
 }
 
@@ -397,17 +507,18 @@ export class World {
   constructor(scene, renderer, quality) {
     this.scene = scene;
     this.quality = quality;
+    this.road = quality >= 2 ? new RoadReflection() : null;
     this.solids = [];
     this.materials = {};
     this.raycaster = new THREE.Raycaster();
-    this.sunDirection = new THREE.Vector3(-0.34, -0.31, -1).normalize();
+    this.sunDirection = sunRay.clone().negate();
     this.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     this._buildSky();
     this._buildLights();
   }
 
   material(name) {
-    if (!this.materials[name]) this.materials[name] = surfaceMaterial(MATERIALS[name]);
+    if (!this.materials[name]) this.materials[name] = surfaceMaterial(MATERIALS[name], name === 'ground' && this.road);
     return this.materials[name];
   }
 
@@ -433,7 +544,12 @@ export class World {
           const source = asset.scene.getObjectByProperty('isMesh', true);
           const mat = source.material;
           mat.map.anisotropy = this.anisotropy;
-          if (!['lamp', 'crane'].includes(name)) addSurfaceDetail(mat, name);
+          if (!['lamp', 'crane'].includes(name)) {
+            const face = this.quality >= 2 && level.faces?.[name];
+            const image = face && await texture(name + '-face').catch(() => null);
+            if (image) image.flipY = false;
+            addSurfaceDetail(mat, image && face, image, name === 'ground');
+          }
           if (name === 'lamp') {
             mat.emissiveMap = mat.map;
             mat.emissive.setRGB(4, 2.4, 1.2);
@@ -464,6 +580,7 @@ export class World {
       mesh.updateMatrix();
       // Keep the original boxes as inexpensive ray targets for impact effects.
       mesh.visible = !detailed.has(index);
+      if (b.m === 'ground') this.floor = mesh;
       if (b.m === 'wall' && this.scene.getObjectByName('wall')) {
         // Recess the opaque backing so the relief on each panel stays visible.
         const backing = mesh.clone();
@@ -537,8 +654,8 @@ export class World {
     sun.shadow.mapSize.set(size, size);
     const camera = sun.shadow.camera;
     camera.left = -36; camera.right = 36; camera.top = 30; camera.bottom = -30; camera.near = 20; camera.far = 125;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.04;
+    sun.shadow.bias = -0.00012;
+    sun.shadow.normalBias = 0.017;
     sun.shadow.radius = 2.5;
     this.scene.add(sun, sun.target);
     this.sun = sun;

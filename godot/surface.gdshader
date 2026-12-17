@@ -16,6 +16,7 @@ uniform float panel = 0.0;
 uniform float dirt : hint_range(0.0, 1.0) = 0.3;
 // Puddles (floor): smooth, reflective patches.
 uniform sampler2D asphalt : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform bool steel = false;
 uniform float wet : hint_range(0.0, 1.0) = 0.0;
 uniform float speckle : hint_range(0.0, 1.0) = 0.0;
 // Yellow-black hazard stripes.
@@ -136,10 +137,23 @@ void fragment() {
 		metal *= 1.0 - grime;
 	}
 
+	if (steel && !top) {
+		float oxide = texture(asphalt, uv * vec2(0.27, 0.54)).r;
+		float seam = abs(fract(uv.x / 1.25 + 0.5) - 0.5) * 1.25;
+		float rust = smoothstep(0.54, 0.78, n2 + oxide);
+		albedo = mix(albedo, vec3(0.25, 0.075, 0.019), rust * 0.78);
+		albedo *= (0.62 + 4.2 * oxide) * mix(0.38, 1.0, smoothstep(0.002, 0.009, seam));
+		rough = mix(rough, 0.88, rust);
+		vec2 offset = vec2(seam - 0.046, abs(uv.y) - 0.102);
+		float bolt = 1.0 - smoothstep(0.015, 0.022, length(offset));
+		albedo = mix(albedo, vec3(0.36, 0.32, 0.24), bolt);
+		normal_shift += (tu * offset.x + tv * offset.y) * 22.0 * bolt;
+	}
 	if (wet > 0.0 && top) {
 		vec3 grit = texture(asphalt, uv * 0.19).rgb;
 		albedo = grit * (0.45 + n1) * (0.7 + n2 * 0.5);
 		float pool = fbm(uv * 0.38 + 3.1) + 0.10 * (n2 - 0.5) - 0.28 * grit.r;
+		pool += 0.047 * (value_noise(uv * 3.2) + value_noise(uv * 13.0) - 1.0);
 		float track = abs(abs(uv.x + 0.18 * sin(uv.y * 0.42)) - 1.06);
 		float rubber = (1.0 - smoothstep(0.11, 0.17, track)) * smoothstep(0.3, 0.68, n2);
 		albedo *= 1.0 - 0.44 * rubber;
@@ -155,7 +169,7 @@ void fragment() {
 		lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
 		lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15, fract(uv.y / 3.5));
 		lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
-		albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.55 * (0.4 + n1) * (1.0 - puddle));
+		albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.66 * (0.4 + n1) * (1.0 - 0.65 * puddle));
 	}
 
 	vec3 n = normalize(local_normal + normal_shift);
