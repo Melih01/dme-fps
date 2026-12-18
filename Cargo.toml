@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/skirmish", "crates/server", "crates/web-gateway", "crates/skirmish-web", "crates/godot"]
+members = ["crates/skirmish", "crates/server", "crates/web-gateway", "crates/monitor", "crates/skirmish-web", "crates/godot"]
 # The Godot extension needs the godot crate (and its build), the wasm core is built for
 # wasm32 by scripts/build-web.sh; neither is part of a plain `cargo build` / `cargo test`.
-default-members = ["crates/skirmish", "crates/server", "crates/web-gateway"]
+default-members = ["crates/skirmish", "crates/server", "crates/web-gateway", "crates/monitor"]
 
 [workspace.dependencies]
 # The engine: https://github.com/Melih01/dme

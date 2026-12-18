@@ -1,0 +1,38 @@
+{
+  "note": "Botlarla bulutta tek çekirdekte ölçüldü (Xeon 2,1 GHz, 13.12.2026). Bir maç sürecinin bütün maçları tek iş parçacığında döner (en fazla bir çekirdek); Skirmish ve RTS maç sunucusunda ikişer süreçle çalışır (13.12.2026), yani ikişer çekirdek kullanabilir. Sınır: çekirdeğin %70'i ve tick P99 < 8 ms. Maç sunucusunun bir çekirdeği test çekirdeği kadar hızlı (tek iş parçacıklı Python döngüsü 1,07 s / 1,19 s); lobi sunucusunun çekirdeği yaklaşık 4,4 kat yavaş.",
+  "target_cpu_pct": 70,
+  "lobby_host": "Lobi",
+  "match_host": "Maç",
+  "games": [
+    {
+      "name": "Skirmish",
+      "players_per_match": 4,
+      "max_matches": 100,
+      "browser_limit": 512,
+      "lobby_unit": "dme@skirmish.service",
+      "lobby_players": 1000,
+      "lobby_basis": "tahmin: 400 bekleyen bot bir test çekirdeğinin %6'sı; lobi çekirdeği 4,4 kat yavaş",
+      "match_players": 240,
+      "match_basis": "ölçüm: 32 bot (8 maç) bir çekirdeğin %19'u, tick P99 0,6 ms; süreç başına ~120, iki süreç (8000-8049, 8050-8099) ~240",
+      "match_units": [
+        "dme-match@skirmish.service",
+        "dme-match@skirmish-b.service"
+      ]
+    },
+    {
+      "name": "RTS",
+      "players_per_match": 2,
+      "max_matches": 100,
+      "browser_limit": 512,
+      "lobby_unit": "rts-server.service",
+      "lobby_players": 1000,
+      "lobby_basis": "tahmin: Skirmish lobisiyle aynı motor kodu",
+      "match_players": 220,
+      "match_basis": "ölçüm: 32 bot (16 maç) 4 dakika boyunca bir çekirdeğin %19'u; süreç başına ~110, iki süreç (8100-8149, 8150-8199) ~220; büyük ordularda düşer",
+      "match_units": [
+        "rts-match.service",
+        "rts-match-b.service"
+      ]
+    }
+  ]
+}

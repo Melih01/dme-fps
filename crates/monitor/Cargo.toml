@@ -1,0 +1,13 @@
+[package]
+name = "server-monitor"
+version = "0.1.0"
+edition = "2021"
+description = "Host monitor for a DME game server: system load, game metrics, services and history behind a small web panel"
+publish = false
+
+# Standard library only: deploy/install-monitor.sh builds this crate on the host on its own,
+# without vendoring the rest of the workspace.
+[dependencies]
+
+# Not inherited: deploy/install-monitor.sh builds this crate outside the workspace.
+[lints]
