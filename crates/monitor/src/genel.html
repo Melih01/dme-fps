@@ -129,11 +129,14 @@ function procs(hs) {
   }).join('') + '</div>';
 }
 
-function games(list) {
+// A game the capacity file marks "deployed": false has no lobby yet: 0 online, not an outage.
+function games(list, cap) {
+  const pending = new Set(((cap && cap.games) || []).filter(g => g.deployed === false).map(g => g.name));
   if (!list.length) return '<div class="empty">Bu sunucuya bağlı lobi yok (--lobbies).</div>';
   return list.map(g => {
     const ps = (g.players || []).slice().sort((a, b) => (ORDER[a.state] ?? 9) - (ORDER[b.state] ?? 9) || a.name.localeCompare(b.name, 'tr'));
-    const head = `<h3>${esc(g.name)} <span>${g.ok ? fmt(ps.length) + ' çevrimiçi' : 'lobiye ulaşılamadı'}</span></h3>`;
+    const state = g.ok ? fmt(ps.length) + ' çevrimiçi' : pending.has(g.name) ? '0 çevrimiçi · henüz kurulmadı' : 'lobiye ulaşılamadı';
+    const head = `<h3>${esc(g.name)} <span>${state}</span></h3>`;
     const body = !g.ok ? '' : !ps.length ? '<div class="empty">Şu an kimse yok.</div>' :
       `<table><thead><tr><th>Oyuncu</th><th class="n">Durum</th></tr></thead><tbody>` +
       ps.map(p => `<tr><td>${esc(p.name || '#' + p.id)}</td><td class="n"><span class="st ${esc(p.state)}">${esc(STATE[p.state] || p.state)}</span></td></tr>`).join('') +
@@ -158,12 +161,16 @@ function capacity(cap, online, nowByName) {
   const list = cap.games || [];
   if (!list.length) return '<div class="empty">Kapasite dosyası yok (--capacity, deploy/capacity.example.json).</div>';
   const target = cap.target_cpu_pct || 70;
-  const lobbyNow = nowByName[cap.lobby_host], matchNow = nowByName[cap.match_host];
-  return list.map(g => {
+    return list.map(g => {
     const o = online.find(x => x.name === g.name);
     const ps = (o && o.players) || [];
     const inMatch = ps.filter(p => p.state === 'match').length;
-    const ports = (g.max_matches || 0) * (g.players_per_match || 0);
+    // A game may name its own hosts (e.g. lobby and matches in one process on the lobby host).
+    const lobbyNow = nowByName[g.lobby_host || cap.lobby_host], matchNow = nowByName[g.match_host || cap.match_host];
+    // The limit in force: what the match hosts report to the lobby, else the one in the file.
+    const open = ((o && o.hosts) || []).filter(h => !h.draining);
+    const maxMatches = open.length ? open.reduce((s, h) => s + (h.capacity || 0), 0) : g.max_matches || 0;
+    const ports = maxMatches * (g.players_per_match || 0);
     const matchUnits = unitsOf(g, 'match_unit');
     const matchCpu = sumCpu(matchNow, matchUnits), lobbyCpu = sumCpu(lobbyNow, unitsOf(g, 'lobby_unit'));
     const live = inMatch >= 4 && matchCpu > 1 ? Math.floor(inMatch * target * Math.max(1, matchUnits.length) / matchCpu) : null;
@@ -171,10 +178,10 @@ function capacity(cap, online, nowByName) {
     const used = limit ? 100 * inMatch / limit : null;
     return `<div class="host cap"><h2>${esc(g.name)} <span class="st">maç başına ${fmt(g.players_per_match)} oyuncu</span>${matchUnits.length > 1 ? ` <span class="st">${fmt(matchUnits.length)} maç süreci</span>` : ''}</h2><div class="tiles">` +
       tile('Şu an maçta', fmt(inMatch), `${fmt(ps.length)} çevrimiçi` + (matchCpu != null ? ` · çekirdeğin %${fmt(matchCpu, 0)}'i` : ''), used >= 85 ? 'bad' : used >= 70 ? 'warn' : '') +
-      tile('Maç sunucusu', '~' + fmt(live ?? g.match_players), live != null ? `canlı ölçüm (${fmt(inMatch)} oyuncudan)` : 'tahmin (bot ölçümünden)') +
-      tile('Lobi', '~' + fmt(g.lobby_players), 'tahmin' + (lobbyCpu != null ? ` · şu an çekirdeğin %${fmt(lobbyCpu, 1)}'i` : '')) +
-      tile('Tarayıcı geçidi', fmt(g.browser_limit), 'bağlantı sınırı (ayar)', g.browser_limit && g.browser_limit < limit ? 'warn' : '') +
-      tile('Port sınırı', fmt(ports), `${fmt(g.max_matches)} maç (ayar)`) +
+      tile('Maç sunucusu', (live ?? g.match_players) == null ? '–' : '~' + fmt(live ?? g.match_players), (live ?? g.match_players) == null ? 'henüz ölçülmedi' : live != null ? `canlı ölçüm (${fmt(inMatch)} oyuncudan)` : 'tahmin (bot ölçümünden)') +
+      tile('Lobi', g.lobby_players == null ? '–' : '~' + fmt(g.lobby_players), (g.lobby_players == null ? 'henüz ölçülmedi' : 'tahmin') + (lobbyCpu != null ? ` · şu an çekirdeğin %${fmt(lobbyCpu, 1)}'i` : '')) +
+      tile('Tarayıcı geçidi', g.browser_limit ? fmt(g.browser_limit) : '–', g.browser_limit ? 'bağlantı sınırı (ayar)' : 'geçit tanımlı değil', g.browser_limit && g.browser_limit < limit ? 'warn' : '') +
+      tile('Oyuncu sınırı', fmt(ports), `${fmt(maxMatches)} maç ${open.length ? '(sunucuda geçerli)' : '(ayar)'}`) +
       `</div><p class="basis">Maç sunucusu: ${esc(g.match_basis || '')}<br>Lobi: ${esc(g.lobby_basis || '')}</p></div>`;
   }).join('');
 }
@@ -195,7 +202,7 @@ async function refresh() {
   $('#capacity').innerHTML = capacity(cap || {}, list, nowByName);
   $('#capnote').hidden = !(cap && cap.note);
   $('#capnote').textContent = (cap && cap.note) || '';
-  $('#games').innerHTML = games(list);
+  $('#games').innerHTML = games(list, cap);
   const total = list.reduce((s, g) => s + (g.players || []).length, 0);
   $('#state').innerHTML = `<b>${fmt(total)}</b> oyuncu çevrimiçi · ${new Date().toLocaleTimeString('tr-TR')}`;
 }

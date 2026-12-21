@@ -14,6 +14,8 @@
 //!   GET /genel             overview: every host's summary and the players online in each game
 //!   GET /api/online        players online in each lobby of --lobbies (JSON)
 //!   GET /api/capacity      the capacity file of --capacity, as is (JSON; `{}` if there is none)
+//!   GET /analitik          player analytics: new and returning players, matches, usage events
+//!   GET /api/analytics     the analytics file of --analytics, as is (JSON; `{}` if there is none)
 //!
 //! It listens on 127.0.0.1 only and has no login of its own: put it behind a reverse proxy that
 //! asks for a password (deploy/install-monitor.sh sets that up in Caddy). It never changes
@@ -41,6 +43,8 @@
 //!                                           /status lists the match hosts (overview page)
 //!   --capacity /etc/dme/capacity.json       limits and estimated capacity of each game, shown on the
 //!                                           overview page (deploy/capacity.example.json)
+//!   --analytics /var/lib/panel-analytics/analytics.json   player totals written by
+//!                                           deploy/panel-analytics.sh, shown on /analitik
 //!
 //! The security counters need read access to the journal (group systemd-journal or adm).
 
@@ -57,6 +61,7 @@ const RECENT_POINTS: usize = 360; // 1 hour of 10-second points
 const MINUTE_POINTS: usize = 7 * 24 * 60; // 7 days of minutes
 const PANEL: &str = include_str!("panel.html");
 const OVERVIEW: &str = include_str!("genel.html");
+const ANALYTICS: &str = include_str!("analitik.html");
 
 /// Values kept in the history, in this order (also the column order of the state file).
 const FIELDS: [&str; 11] =
@@ -90,6 +95,7 @@ struct Args {
     hosts: Vec<(String, u16, String)>,
     lobbies: Vec<(String, String)>,
     capacity: String,
+    analytics: String,
 }
 
 fn parse_args() -> Args {
@@ -105,6 +111,7 @@ fn parse_args() -> Args {
         hosts: Vec::new(),
         lobbies: Vec::new(),
         capacity: "/etc/dme/capacity.json".into(),
+        analytics: String::new(),
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -143,6 +150,7 @@ fn parse_args() -> Args {
                     .collect()
             }
             "--capacity" => a.capacity = value,
+            "--analytics" => a.analytics = value,
             "--gateway-units" => a.gateway_units = value.split_whitespace().map(String::from).collect(),
             "--no-journal" => {
                 a.journal = false;
@@ -768,10 +776,11 @@ struct Shared {
     security: Mutex<security::Security>,
     lobbies: Vec<(String, String)>,
     capacity: String,
+    analytics: String,
 }
 
-/// The capacity file, read on every request so that editing it needs no restart.
-fn capacity_json(path: &str) -> String {
+/// A JSON object file (capacity, analytics), read on every request so that a change needs no restart.
+fn file_json(path: &str) -> String {
     let text = if path.is_empty() { String::new() } else { read(path) };
     let text = text.trim();
     if text.starts_with('{') && text.ends_with('}') && text.len() < 64 * 1024 {
@@ -832,7 +841,9 @@ fn handle(mut stream: TcpStream, shared: &Shared) {
             respond(&mut stream, "200 OK", "application/json\r\nAccess-Control-Allow-Origin: *", &body)
         }
         "/api/online" => respond(&mut stream, "200 OK", "application/json", &online_json(&shared.lobbies)),
-        "/api/capacity" => respond(&mut stream, "200 OK", "application/json", &capacity_json(&shared.capacity)),
+        "/analitik" => respond(&mut stream, "200 OK", "text/html; charset=utf-8", ANALYTICS),
+        "/api/capacity" => respond(&mut stream, "200 OK", "application/json", &file_json(&shared.capacity)),
+        "/api/analytics" => respond(&mut stream, "200 OK", "application/json", &file_json(&shared.analytics)),
         "/api/security" => {
             let range = query.split('&').find_map(|kv| kv.strip_prefix("range=")).unwrap_or("1h");
             let body = shared.security.lock().unwrap().json(now_unix(), range, &esc);
@@ -865,6 +876,7 @@ fn main() -> std::io::Result<()> {
         security: Mutex::new(security::Security::default()),
         lobbies: args.lobbies.clone(),
         capacity: args.capacity.clone(),
+        analytics: args.analytics.clone(),
     });
     if args.journal {
         let s = shared.clone();
@@ -935,14 +947,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capacity_file_is_passed_through_or_empty() {
-        assert_eq!(capacity_json(""), "{}");
-        assert_eq!(capacity_json("/nonexistent/capacity.json"), "{}");
+    fn json_file_is_passed_through_or_empty() {
+        assert_eq!(file_json(""), "{}");
+        assert_eq!(file_json("/nonexistent/capacity.json"), "{}");
         let path = std::env::temp_dir().join(format!("capacity-{}.json", std::process::id()));
         std::fs::write(&path, " {\"games\":[]}\n").unwrap();
-        assert_eq!(capacity_json(path.to_str().unwrap()), "{\"games\":[]}");
+        assert_eq!(file_json(path.to_str().unwrap()), "{\"games\":[]}");
         std::fs::write(&path, "not json").unwrap();
-        assert_eq!(capacity_json(path.to_str().unwrap()), "{}");
+        assert_eq!(file_json(path.to_str().unwrap()), "{}");
         let _ = std::fs::remove_file(path);
     }
 

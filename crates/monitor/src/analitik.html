@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Analitik</title>
+<style>
+/*
+VOICE   calm control-room readout: numbers first, words short
+IDEA    the instrument rack of a server room: one row of gauges, strip-chart recorders below
+PICTURE live strip charts (CPU, players, memory, network) with a 70% capacity line
+COLOUR  deep graphite ground, phosphor green for healthy, amber for warning, red for down
+TYPE    system UI for text, tabular numerals for every figure; four sizes
+*/
+:root{color-scheme:dark;--bg:#0f1418;--panel:#161d22;--line:#26313a;--ink:#e6edf2;--dim:#8a99a6;--ok:#4cd68a;--warn:#f2b33d;--bad:#ff5a5f;--a:#4cd68a;--b:#58a6ff;--c:#c792ea}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;padding:20px max(4vw,16px) 8px}
+h1{font-size:24px;line-height:1.1;margin:0;font-weight:650}
+#state{color:var(--dim);font-size:14px}
+#state b{font-weight:600}
+.ranges{margin-left:auto;display:flex;gap:6px}
+.ranges button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer;min-height:40px}
+.ranges button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.ranges button:focus-visible{outline:2px solid var(--b);outline-offset:2px}
+main{padding:8px max(4vw,16px) 40px;max-width:1400px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.tile .k{color:var(--dim);font-size:13px}
+.tile .v{font-size:28px;font-weight:650;line-height:1.2;white-space:nowrap}
+.tile .s{color:var(--dim);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.warn .v{color:var(--warn)}.bad .v{color:var(--bad)}
+.note{margin:14px 0 0;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--dim);font-size:14px}
+.note b{color:var(--ink)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:12px;margin-top:16px}
+.chart{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px 6px}
+.chart h2{font-size:15px;margin:0 0 2px;font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;color:var(--dim);font-size:13px}
+.legend i{display:inline-block;width:10px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+.fig{position:relative;height:190px}
+.fig svg{position:absolute;inset:0;width:100%;height:100%}
+.fig text{fill:var(--dim);font-size:11px}
+h2.sec{font-size:17px;margin:26px 0 8px}
+table{width:100%;border-collapse:collapse;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:14px}
+th{color:var(--dim);font-weight:500}
+td.n,th.n{text-align:right;white-space:nowrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;vertical-align:middle}
+footer{color:var(--dim);font-size:13px;margin-top:18px}
+.lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px;margin-top:12px}
+.lists h3{font-size:14px;margin:0 0 6px;font-weight:600;color:var(--dim)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+.sev .v{color:var(--warn)}
+.chart .fig.bars{height:170px}
+@media(max-width:600px){.tile .v{font-size:23px}.ranges{margin-left:0}.hide-s{display:none}}
+.procs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}.proc{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid currentColor;opacity:.85}.proc.warn{color:var(--bad,#c33)}
+.hosts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px}
+.host{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.host h2{font-size:17px;margin:0 0 10px;font-weight:650}
+.host h2 a{color:inherit;text-decoration:none}
+.host .tiles{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}
+.host .tile{padding:10px 12px;background:var(--bg)}
+.host .tile .v{font-size:22px}
+.games{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}
+.game h3{font-size:15px;margin:0 0 6px;font-weight:600}
+.game h3 span{color:var(--dim);font-weight:400}
+.st{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line);color:var(--dim)}
+.st.match{color:var(--ok);border-color:var(--ok)}.st.queue{color:var(--warn);border-color:var(--warn)}.st.room{color:var(--b);border-color:var(--b)}
+.cap .tile .s{white-space:normal}
+.basis{color:var(--dim);font-size:13px;margin:8px 0 0}
+.empty{color:var(--dim);padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:10px;font-size:14px}
+.fig rect.hit{fill:transparent}.fig rect.hit:hover,.fig rect.hit:focus{fill:rgba(230,237,242,.08);outline:none}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:6px 10px;font-size:13px;white-space:nowrap}
+#tip b{font-weight:650}
+.wrap{overflow-x:auto}
+details{margin-top:12px}summary{cursor:pointer;color:var(--dim);font-size:14px;padding:8px 0}
+summary:focus-visible{outline:2px solid var(--b);outline-offset:2px}
+.scroll{max-height:320px;overflow:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>Analitik</h1>
+  <span id="state">Yükleniyor…</span>
+  <nav id="hosts" class="ranges" aria-label="Sunucular"></nav>
+  <div class="ranges" id="range" role="group" aria-label="Zaman aralığı" style="margin-left:0">
+    <button data-r="7" aria-pressed="false">7 gün</button>
+    <button data-r="30" aria-pressed="true">30 gün</button>
+    <button data-r="90" aria-pressed="false">90 gün</button>
+  </div>
+</header>
+<main>
+  <div id="games"></div>
+  <p class="note"><b>Bu sayılar nasıl okunur?</b> Aktif ve geri dönen oyuncu, hesabın son giriş zamanından hesaplanır. “1 gün sonra dönen”, kaydından en az 1 gün geçmiş oyunculardan kaçının 1 gün ya da daha sonra yeniden girdiğidir. Silinen hesaplar sayılara girmez, test ve geliştirme hesapları girer. Kullanım olayları yalnızca istatistik paylaşımını kabul eden oyunculardan gelir.</p>
+  <footer>Yalnızca toplam sayılar gösterilir; oyuncu adı ya da adresi yoktur. Veriler 5 dakikada bir hazırlanır. Günler Türkiye saatine göredir.</footer>
+</main>
+<div id="tip" hidden></div>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = x => x == null || !isFinite(x) ? '–' : Number(x).toLocaleString('tr-TR');
+const tile = (k, v, s, cls = '') => `<div class="tile ${cls}"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="s" title="${esc(s)}">${esc(s)}</div></div>`;
+const day = (d, o = {day: 'numeric', month: 'short'}) => new Date(d + 'T12:00:00').toLocaleDateString('tr-TR', o);
+const sum = a => a.reduce((x, y) => x + y, 0);
+const EVENTS = {session_start: 'Oturum açıldı', sign_up: 'Hesap oluşturuldu', match_start: 'Maç başladı', match_end: 'Maç bitti', settings_open: 'Ayarlar açıldı', profile_open: 'Profil açıldı', friends_open: 'Arkadaşlar açıldı', collection_open: 'Koleksiyon açıldı', shop_open: 'Mağaza açıldı', calendar_open: 'Takvim açıldı', daily_claim: 'Günlük ödül alındı', pack_open: 'Paket açıldı', card_upgrade: 'Kart yükseltildi', identity_linked: 'Hesap bağlandı', identity_unlinked: 'Hesap bağı kaldırıldı', account_restored: 'Hesap geri yüklendi', save_conflict_resolved: 'Kayıt çakışması çözüldü', consent: 'İzin seçildi', language: 'Dil değişti'};
+let range = 30, data = null;
+
+// A share of a small group says little as a percentage: below 20 players the counts are shown.
+const share = (n, of) => !of ? '–' : of < 20 ? `${fmt(n)} / ${fmt(of)}` : '%' + fmt(Math.round(100 * n / of));
+const shareNote = (n, of) => !of ? 'henüz erken' : of < 20 ? 'oyuncu (yüzde için az)' : `${fmt(n)} / ${fmt(of)} oyuncu`;
+
+function nav(hosts) {
+  const mine = location.port || (location.protocol === 'https:' ? '443' : '80');
+  $('#hosts').innerHTML = hosts.map(h => {
+    const path = h.path || '/', here = String(h.port) === mine && path === location.pathname;
+    return here ? `<button aria-pressed="true">${esc(h.name)}</button>` : `<a href="${esc(`${location.protocol}//${location.hostname}:${h.port}${path}`)}"><button aria-pressed="false">${esc(h.name)}</button></a>`;
+  }).join(' ');
+}
+
+const chartBox = (id, title, total) => `<div class="chart"><h2>${esc(title)}</h2><div class="legend"><span>${esc(total)}</span></div><div class="fig"><svg id="${id}" role="img" aria-label="${esc(title + ': ' + total)}"></svg></div></div>`;
+const table = (heads, rows, empty) => `<div class="wrap"><table><thead><tr>${heads.map((h, i) => `<th${i ? ' class="n"' : ''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(r => `<tr>${r.map((c, i) => `<td${i ? ' class="n"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${heads.length}">${esc(empty)}</td></tr>`}</tbody></table></div>`;
+
+function game(g, i) {
+  if (!g.ok) return `<h2 class="sec">${esc(g.name)}</h2><div class="empty">Veritabanı okunamadı.</div>`;
+  const a = g.accounts, ev = g.events, cut = x => x.slice(-range);
+  const nu = sum(cut(a.new)), m = sum(cut(a.matches));
+  let out = `<h2 class="sec">${esc(g.name)}</h2><section class="tiles">` +
+    tile('Kayıtlı oyuncu', fmt(a.users), `son ${range} günde ${fmt(nu)} yeni`) +
+    tile('Son 24 saatte aktif', fmt(a.active_1d), `7 günde ${fmt(a.active_7d)} · 30 günde ${fmt(a.active_30d)}`) +
+    tile('1 gün sonra dönen', share(a.d1, a.d1_of), shareNote(a.d1, a.d1_of)) +
+    tile('7 gün sonra dönen', share(a.d7, a.d7_of), shareNote(a.d7, a.d7_of)) +
+    tile('Kaydedilen maç', fmt(a.matches_total), `son ${range} günde ${fmt(m)}`) +
+    '</section><section class="charts">' +
+    chartBox(`n${i}`, 'Günlük yeni oyuncu', `Toplam ${fmt(nu)}`) +
+    chartBox(`m${i}`, 'Günlük biten maç', `Toplam ${fmt(m)}`) +
+    (ev ? chartBox(`e${i}`, 'Günlük aktif oyuncu', 'İstatistik paylaşanlar') : '') + '</section>';
+  if (ev) {
+    const r = ev.ranges[range];
+    out += '<div class="lists">' +
+      `<div><h3>Kullanım olayları · son ${range} gün · ${fmt(r.users)} oyuncu</h3>${table(['Olay', 'Sayı', 'Oyuncu'], r.names.map(x => [EVENTS[x.name] || x.name, fmt(x.n), fmt(x.users)]), 'Bu aralıkta olay yok.')}</div>` +
+      `<div><h3>Biten maçlar, oyuncu gözünden</h3>${table(['Mod', 'Maç', 'Kazanma', 'Kayıp', 'Berabere'], r.modes.map(x => [x.name, fmt(x.n), fmt(x.win), fmt(x.loss), fmt(x.draw)]), 'Bu aralıkta istatistik paylaşan bir oyuncunun biten maçı yok.')}</div>` +
+      `<div><h3>Platform</h3>${table(['Platform', 'Oyuncu'], r.platforms.map(x => [x.name, fmt(x.users)]), 'Kayıt yok.')}</div></div>`;
+  }
+  const days = cut(a.days), n2 = cut(a.new), m2 = cut(a.matches), e2 = ev && cut(ev.active);
+  return out + `<details data-k="${i}"><summary>Günlük sayılar tablosu</summary><div class="scroll">${table(['Gün', 'Yeni oyuncu', 'Biten maç'].concat(ev ? ['Aktif (istatistik paylaşan)'] : []), days.map((d, j) => [day(d, {day: 'numeric', month: 'long', year: 'numeric'}), fmt(n2[j]), fmt(m2[j])].concat(ev ? [fmt(e2[j])] : [])).reverse(), '')}</div></details>`;
+}
+
+function bars(id, days, vals, unit) {
+  const s = document.getElementById(id);
+  if (!s || !s.clientWidth) return;
+  const W = s.clientWidth, H = s.clientHeight, padL = 38, padR = 8, padT = 8, padB = 20, n = vals.length;
+  const max = Math.max(4, Math.ceil(Math.max(0, ...vals) / 4) * 4), step = (W - padL - padR) / n;
+  const bw = Math.min(24, Math.max(1, step - 2)), y0 = H - padB, Y = v => padT + (1 - v / max) * (y0 - padT);
+  let out = '';
+  for (let i = 0; i <= 4; i++) { const v = max * i / 4, y = Y(v); out += `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${padL - 6}" y="${y + 4}" text-anchor="end">${fmt(v)}</text>`; }
+  vals.forEach((v, i) => {
+    const x = padL + i * step + (step - bw) / 2, y = Y(v), r = Math.min(4, bw / 2, y0 - y);
+    if (v) out += `<path fill="var(--a)" d="M${x},${y0}V${y + r}Q${x},${y} ${x + r},${y}H${x + bw - r}Q${x + bw},${y} ${x + bw},${y + r}V${y0}Z"/>`;
+  });
+  const ticks = Math.min(n - 1, W < 420 ? 3 : 6);
+  for (let i = 0; i <= ticks; i++) { const j = Math.round((n - 1) * i / ticks); out += `<text x="${i === 0 ? padL : i === ticks ? W - padR : padL + (j + .5) * step}" y="${H - 4}" text-anchor="${i === 0 ? 'start' : i === ticks ? 'end' : 'middle'}">${esc(day(days[j]))}</text>`; }
+  if (!sum(vals)) out += `<text x="${(W + padL) / 2}" y="${(padT + y0) / 2 - 4}" text-anchor="middle">Bu aralıkta kayıt yok</text>`;
+  vals.forEach((v, i) => { out += `<rect class="hit" x="${padL + i * step}" y="${padT}" width="${step}" height="${y0 - padT}" data-tip="${esc(day(days[i], {day: 'numeric', month: 'long'}))}|${esc(fmt(v) + ' ' + unit)}"/>`; });
+  s.innerHTML = out;
+}
+
+function draw() {
+  if (!data) return;
+  data.games.forEach((g, i) => {
+    if (!g.ok) return;
+    const d = g.accounts.days.slice(-range);
+    bars(`n${i}`, d, g.accounts.new.slice(-range), 'yeni oyuncu');
+    bars(`m${i}`, d, g.accounts.matches.slice(-range), 'maç');
+    if (g.events) bars(`e${i}`, d, g.events.active.slice(-range), 'aktif oyuncu');
+  });
+}
+
+function render() {
+  const open = [...document.querySelectorAll('details[open]')].map(x => x.dataset.k);
+  $('#games').innerHTML = data.games.map(game).join('');
+  open.forEach(k => { const el = document.querySelector(`details[data-k="${k}"]`); if (el) el.open = true; });
+  $('#tip').hidden = true;
+  draw();
+}
+
+async function load() {
+  try {
+    const [n, a] = await Promise.all([fetch('api/now', {cache: 'no-store'}), fetch('api/analytics', {cache: 'no-store'})]);
+    if (!n.ok || !a.ok) throw new Error('HTTP ' + (n.ok ? a.status : n.status));
+    nav((await n.json()).hosts || []);
+    const d = await a.json();
+    if (!d.games) { $('#state').textContent = 'Analitik verisi henüz hazırlanmadı (panel-analytics.timer).'; return; }
+    const age = Date.now() / 1000 - d.t, at = new Date(d.t * 1000).toLocaleString('tr-TR', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+    $('#state').innerHTML = age > 1200 ? `<b style="color:var(--warn)">Veri güncellenmiyor</b> · son: ${esc(at)}` : `Güncellendi: ${esc(at)}`;
+    const changed = !data || data.t !== d.t;
+    data = d;
+    if (changed) render();
+  } catch (e) { $('#state').innerHTML = `<b style="color:var(--bad)">Veri alınamadı</b> (${esc(e.message)})`; }
+}
+
+$('#range').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  range = Number(b.dataset.r);
+  document.querySelectorAll('#range button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  if (data) render();
+});
+document.addEventListener('pointermove', e => {
+  const h = e.target.closest && e.target.closest('[data-tip]'), tip = $('#tip');
+  if (!h) { tip.hidden = true; return; }
+  const [d, v] = h.dataset.tip.split('|');
+  tip.innerHTML = `<b>${esc(v)}</b> · ${esc(d)}`;
+  tip.hidden = false;
+  tip.style.left = Math.max(4, Math.min(innerWidth - tip.offsetWidth - 8, e.clientX + 12)) + 'px';
+  tip.style.top = Math.max(4, e.clientY - 38) + 'px';
+});
+addEventListener('resize', draw);
+load();
+setInterval(load, 30000);
+}
+</script>
+</body>
+</html>

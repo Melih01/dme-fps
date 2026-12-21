@@ -95,8 +95,30 @@ The file is read on every request, so editing it needs no restart. Per game it h
 match, the match limit (port range or `--capacity` of the match host), the browser gateway's
 `--max-clients`, the names of the lobby and match services, and the estimated players a lobby and a
 match host can carry with the basis of each estimate (measured with the game's `*-loadtest` bots).
+A game whose matches run elsewhere than on `match_host` (or its lobby than on `lobby_host`) names its own
+`match_host` / `lobby_host`. When match hosts report to the lobby, the limit they report is shown instead
+of `max_matches`.
 Every game runs all its matches on one thread, so a game uses at most one core of the match host.
 A game whose matches are spread over several match host processes (one core each) lists them all
 in `match_units` (and its `match_players` covers all of them).
 Once at least four players are in matches, the page also estimates the capacity from the live CPU
 use of the game's match service (`target_cpu_pct`, default 70).
+
+## Player analytics
+
+`/analitik` shows, per database, the registered, new, active and returning players and the finished
+matches per day, and for a game with a `<database>_events` table also its usage events. The collector
+itself never opens a database: `deploy/panel-analytics.sh` runs every five minutes as the `postgres`
+user (read-only sessions) and writes totals, with no names, ids or addresses, to a JSON file that
+`--analytics FILE` serves.
+
+```sh
+scp deploy/panel-analytics.sh root@203.0.113.10:/opt/dme/
+scp deploy/panel-analytics.service deploy/panel-analytics.timer root@203.0.113.10:/etc/systemd/system/
+ssh root@203.0.113.10 'chmod 755 /opt/dme/panel-analytics.sh && systemctl daemon-reload && systemctl enable --now panel-analytics.timer'
+```
+
+List the databases as `"Name=database"` in `panel-analytics.service`, then add
+`--analytics /var/lib/panel-analytics/analytics.json` and an `Analitik=7790/analitik` entry in `--hosts`
+to the collector's unit. `deploy/install-monitor.sh` rewrites that unit with its defaults, so these
+options (and any other lobbies, units or status pages) must be added again after running it.
