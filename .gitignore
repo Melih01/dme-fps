@@ -9,3 +9,4 @@
 /godot/server.addr
 /web/skirmish_web.wasm
 /node_modules/
+__pycache__/

@@ -1,12 +1,16 @@
-# Opponent appearance: a soldier built from boxes and spheres. Placed at the body center; the upper
-# body tilts with the view pitch and the legs swing with speed. Each player has its own accent color.
+# Opponent appearance: a skinned soldier from `models/soldier.glb` (built from boxes and spheres at
+# low quality). Placed at the body center; the upper body tilts with the view pitch and the legs swing with speed. Each player has its own accent color.
 class_name SkirmishAvatar
 extends Node3D
 
 const COLORS := [Color(0.2, 0.75, 1.0), Color(1.0, 0.5, 0.15), Color(0.95, 0.25, 0.75), Color(0.55, 1.0, 0.25)]
 
+## Use the detailed model; set once from the quality level.
+static var detailed := false
+
 var slot := 0
 var dying := 0.0
+var _skeleton: Skeleton3D
 var _upper: Node3D
 var _legs: Array[Node3D] = []
 var _muzzle: Node3D
@@ -43,6 +47,52 @@ func _box(parent: Node3D, material: Material, size: Vector3, at: Vector3, rot: V
 
 func setup(player_slot: int) -> void:
 	slot = player_slot
+	_body = Node3D.new()
+	add_child(_body)
+	if detailed:
+		_build_soldier()
+	else:
+		_build_boxes()
+	_build_flash()
+
+
+func _build_soldier() -> void:
+	var model: Node3D = load("res://models/soldier.glb").instantiate()
+	_body.add_child(model)
+	_skeleton = model.find_children("*", "Skeleton3D", true, false)[0]
+	for mesh: MeshInstance3D in model.find_children("*", "MeshInstance3D", true, false):
+		var material := mesh.mesh.surface_get_material(0).duplicate() as StandardMaterial3D
+		material.emission_enabled = true
+		if material.albedo_texture:
+			# Very slight self-illumination so the silhouette stays visible even in shadow.
+			material.emission_texture = material.albedo_texture
+			material.emission = Color.WHITE
+			material.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+			material.emission_energy_multiplier = 0.1
+		else:
+			# Arm bands in the player's color.
+			var accent: Color = COLORS[slot % COLORS.size()]
+			material.albedo_color = accent
+			material.emission = accent
+			material.emission_energy_multiplier = 1.1
+			mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mesh.material_override = material
+		# The pose changes every frame; the rest-pose bounds would cull a toppled body.
+		mesh.extra_cull_margin = 2.0
+	var chest := BoneAttachment3D.new()
+	_skeleton.add_child(chest)
+	chest.bone_name = "upper"
+	_muzzle = Node3D.new()
+	_muzzle.position = Vector3(0.095, 0.547, -0.82) - _skeleton.get_bone_global_rest(_skeleton.find_bone("upper")).origin
+	chest.add_child(_muzzle)
+
+
+## Bends a bone around its X axis; every bone of the model rests unrotated.
+func _bend(bone: String, angle: float) -> void:
+	_skeleton.set_bone_pose_rotation(_skeleton.find_bone(bone), Quaternion(Vector3.RIGHT, angle))
+
+
+func _build_boxes() -> void:
 	var accent: Color = COLORS[slot % COLORS.size()]
 	var cloth := _material(Color(0.3, 0.32, 0.25), 0.9)
 	var armor := _material(Color(0.17, 0.18, 0.2).lerp(accent, 0.12), 0.55, 0.15)
@@ -55,8 +105,6 @@ func setup(player_slot: int) -> void:
 	glow.emission_energy_multiplier = 4.0
 	glow.roughness = 0.4
 
-	_body = Node3D.new()
-	add_child(_body)
 	# Legs: swing from the hip (y = −0.05).
 	for sx in [-1.0, 1.0]:
 		var hip := Node3D.new()
@@ -126,6 +174,8 @@ func setup(player_slot: int) -> void:
 	_muzzle.position = Vector3(0.07, 0.17, -1.0)
 	_upper.add_child(_muzzle)
 
+
+func _build_flash() -> void:
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.5, 0.5)
 	var flash_material := StandardMaterial3D.new()
@@ -198,12 +248,25 @@ func update(delta: float, at: Vector3, yaw: float, pitch: float, speed: float, g
 	position = at
 	rotation.y = yaw
 	_recoil = move_toward(_recoil, 0.0, delta * 9.0)
-	_upper.rotation.x = clampf(pitch, -1.1, 1.1) * 0.85 + _recoil * 0.05
+	var lean := clampf(pitch, -1.1, 1.1) * 0.85 + _recoil * 0.05
+	if _skeleton:
+		_bend("upper", lean)
+	else:
+		_upper.rotation.x = lean
 	_stride = lerpf(_stride, clampf(speed / 5.5, 0.0, 1.3) if grounded else 0.25, 1.0 - exp(-delta * 10.0))
 	_phase += delta * (4.0 + speed * 1.5)
 	for i in 2:
-		var swing := sin(_phase + PI * i) * 0.75 * _stride
-		_legs[i].rotation.x = swing if grounded else 0.35 - 0.5 * i
+		var swing := _phase + PI * i
+		var thigh := sin(swing) * (0.6 if _skeleton else 0.75) * _stride if grounded else 0.35 - 0.5 * i
+		if not _skeleton:
+			_legs[i].rotation.x = thigh
+			continue
+		# The knee folds while the leg travels forward; the foot stays roughly level.
+		var knee := -(0.15 + 0.85 * maxf(0.0, cos(swing))) * _stride if grounded else -0.6
+		var side := "LR"[i]
+		_bend("thigh" + side, thigh)
+		_bend("shin" + side, knee)
+		_bend("foot" + side, -(thigh + knee) * 0.55)
 	_body.position.y = absf(sin(_phase)) * 0.03 * _stride
 	if _flash_time > 0.0:
 		_flash_time -= delta

@@ -163,7 +163,7 @@ lamp(-10.0, -11.0)
 lamp(-12.0, 9.5)
 lamp(11.0, 21.0)
 lamp(22.0, 2.0)
-light((0, DECK_Y - 0.5, 0), COOL, 8.0, 1.6)
+light_pair((0, DECK_Y - 0.65, 3.0), WARM, 6.0, 3.4)
 light_pair((-13.5, 6.2, -7.0), COOL, 7.0, 1.2)
 
 # --- Spawn points (feet at y = 0; yaw: facing direction, 0 = −z, increases to the left) ----
@@ -204,7 +204,109 @@ with open(os.path.join(ROOT, "crates/skirmish/level/spawns.in"), "w") as f:
         f.write(f"    [{x:.3f}, {y:.3f}, {z:.3f}, {math.radians(yaw):.5f}],\n")
     f.write("]\n")
 
+# Render-only instances. Keep the simulation boxes, including solid cover behind railings.
+props = {}
+white = "ffffff"
+paint = {"container_red": "cd5031", "container_teal": "53a7a3",
+         "container_blue": "497fac", "container_yellow": "ffbb45"}
+
+
+def prop(name, p, size, q=(0, 0, 0, 1), color=white, replaces=-1):
+    props.setdefault(name, []).append({
+        "p": [round(v, 5) for v in p], "size": [round(v, 5) for v in size],
+        "q": [round(v, 6) for v in q], "color": color, "box": replaces})
+
+
+for i, (m, p, h, q, solid) in enumerate(boxes):
+    size = [2 * v for v in h]
+    if m in paint:
+        prop("container", p, size, q, paint[m], i)
+    elif m in ("crate", "barrier", "deck", "ramp", "lamp"):
+        if h[2] > h[0]:
+            size.reverse()
+            q = quat((0, 1, 0), 90)
+        if m == "lamp":
+            size = [0.78, 0.4, 0.32]
+            q = quat((0, 1, 0), math.degrees(math.atan2(-p[0], -p[2])))
+        prop(m, p, size, q, white, i)
+    elif m == "steel" and solid:
+        if h[1] > 1:
+            prop("column", p, size, q, white, i)
+        else:
+            # Preserve the solid ramp curb behind the open rail.
+            at = (p[0], p[1] + 0.14, p[2])
+            prop("rail", at, (size[0], 0.83, 0.18), q)
+    elif m == "wall":
+        # Inset a continuous backing behind the concrete panels to close narrow seams.
+        for j in range(8):
+            u = (j - 3.5) * 6.25
+            x_wall = h[0] < h[2]
+            center = p[0] if x_wall else p[2]
+            inset = center - math.copysign(0.44, center)
+            at = (inset, 3.5, u) if x_wall else (u, 3.5, inset)
+            yaw = (90 if x_wall else 0) + (180 if p[0] + p[2] > 0 else 0)
+            prop("wall", at, (6.46, 7, 0.23), quat((0, 1, 0), yaw))
+
+# Cover the underside joints and support the deck's edges. Visual only.
+# Seat the side rails on stringers and fill the horizontal joint at the crest.
+for side in (-1, 1):
+    box("steel", (side * 4.98, 2.225, 0), (0.14, 0.145, 1.7), solid=False)
+    for z in (-1.59, 1.59):
+        box("steel", (side * (5 + RUN / 2 + 0.05), DECK_Y / 2 - 0.09, z),
+            (LENGTH / 2, 0.19, 0.115), roll=-side * ANGLE, solid=False)
+for z in (-3.88, 3.88):
+    box("steel", (0, 2.21, z), (5, 0.185, 0.11), solid=False)
+    for y in (2.04, 2.38):
+        box("steel", (0, y, z), (5, 0.025, 0.13), solid=False)
+for x in (-4.5, -2, 0, 2, 4.5):
+    box("steel", (x, 2.13, 0), (0.09, 0.085, 3.8), solid=False)
+
+# Patched asphalt at the loading bays sits flush with the continuous wet road.
+for sign in (-1, 1):
+    for j, (x, z) in enumerate([(-16.5, 7.5), (-11.5, -10), (-5.5, -13), (-9, 13.5)]):
+        prop("ground", (sign * x, -0.012, sign * z), (5, 0.044, 2.8),
+             quat((0, 1, 0), 90 if j % 2 else 0), "aea9a3")
+
+# A row of lights under the bridge and safety rails along the outside of the port.
+for sign in (-1, 1):
+    for x in (-3.25, 3.25):
+        prop("rail", (x, 3.50, sign * 3.85), (3.48, 0.30, 0.12))
+    for x in (-3, 0, 3):
+        prop("lamp", (x, 1.99, sign * 3.55), (0.72, 0.18, 0.2), quat((0, 1, 0), 90 - sign * 90))
+    for x in (-21, -17, 15, 19):
+        prop("rail", (x, 7.49, sign * 25.4), (4, 1, 0.16))
+    for x, z, height, yaw in [(-27, 53, 26, 16), (5, 67, 28, 172), (35, 73, 23, 32), (58, -6, 24, 92)]:
+        prop("crane", (sign * x, height / 2, sign * z), (height, height, height * 0.38),
+             quat((0, 1, 0), yaw + (180 if sign < 0 else 0)), "877765")
+    # Cargo ship at the quay (art/depot/build_ship.py), seen over the stern between two cranes.
+    prop("ship", (sign * -35, 24, sign * 110), (95, 26.6, 18.6),
+         quat((0, 1, 0), 172 + (180 if sign < 0 else 0)))
+    for j in range(8):
+        prop("container", (sign * (j * 6.2 - 22), 7.6 + (j % 3) * 0.55, sign * 34),
+             (6, 2.6, 2.4), color=list(paint.values())[j % 4])
+
+
+# Pixel corners of the flat faces in the isolated references sent to Tripo.
+# The shader samples inside these quads, leaving bevels to the original PBR atlas.
+def face(axis, width, height, top, bottom, gain):
+    def uv(row):
+        return [round(value / extent, 6) for value, extent in zip(row, (width, height) * 2)]
+    return {"axis": axis, "top": uv(top), "bottom": uv(bottom), "gain": gain}
+
+
+faces = {
+    "crate": face("sides", 1254, 1254, (26, 183, 970, 228), (35, 1147, 957, 1222), 0.80),
+    "barrier": face("front", 1774, 887, (31, 94, 1606, 244), (43, 627, 1576, 851), 0.95),
+    "container": face("front", 1672, 941, (27, 174, 1294, 87), (26, 766, 1297, 878), 0.90),
+    "wall": face("front", 1536, 1024, (34, 94, 1428, 226), (28, 946, 1433, 841), 0.86),
+    "deck": face("top", 1254, 1254, (418, 383, 1219, 488), (35, 622, 892, 805), 1.0),
+    "ramp": face("top", 1774, 887, (26, 450, 1442, 155), (386, 682, 1745, 314), 1.0),
+}
+
 level_json = json.dumps({
+        "faces": faces,
+        "fittings": ["crate", "container", "barrier"],
+        "props": props,
         "boxes": [{"m": m, "p": [round(v, 5) for v in c], "h": [round(v, 5) for v in h],
                    "q": [round(v, 6) for v in q], "solid": solid} for m, c, h, q, solid in boxes],
         "lights": [{"p": list(p), "color": col, "range": rng, "energy": e} for p, col, rng, e in lights],

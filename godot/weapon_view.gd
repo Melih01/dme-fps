@@ -1,5 +1,5 @@
-# First-person weapon view: a rifle and pistol attached to the camera, built from chamfered boxes
-# and cylinders; recoil, sway, walk bob, aiming, magazine reload and weapon draw animations.
+# First-person weapon view: a rifle, pistol and gloved arms attached to the camera, from `models/`
+# (built from chamfered boxes and cylinders at low quality); recoil, sway, walk bob, aiming, magazine reload and weapon draw animations.
 # Does not touch the simulation; only draws the state given by `main.gd`.
 #
 # The weapon is drawn with a narrower field of view than the scene (`VIEW_FOV`); the shader
@@ -13,8 +13,14 @@ const VIEW_FOV := 52.0
 ## Weapon position relative to the camera when hip-firing and aiming (per weapon).
 const HIP := [Vector3(0.108, -0.112, -0.48), Vector3(0.09, -0.1, -0.48)]
 const AIM := [Vector3(0.0, -0.0795, -0.3), Vector3(0.0, -0.066, -0.36)]
+## The same, for the detailed models: their sights sit higher and the rifle is longer.
+const MODEL_HIP := [Vector3(0.135, -0.177, -0.414), Vector3(0.098, -0.104, -0.405)]
+const MODEL_TURN := [Vector3(0.025, 0.1, -0.055), Vector3(0.02, 0.16, -0.08)]
+const MODEL_AIM := [Vector3(0.0, -0.1325, -0.2), Vector3(0.0, -0.0625, -0.46)]
 const MAGAZINE_REST := [Vector3(0, -0.05, -0.04), Vector3(0, -0.06, 0.045)]
 
+## Use the detailed models; set before adding to the tree.
+var detailed := false
 var weapon := 0
 var aim := 0.0
 var _guns: Array[Node3D] = []
@@ -22,6 +28,10 @@ var _magazines: Array[Node3D] = []
 var _muzzles: Array[Node3D] = []
 var _flashes: Array[Node3D] = []
 var _bolts: Array[Node3D] = []
+var _support: Array[MeshInstance3D] = []
+var _trigger: Array[MeshInstance3D] = []
+var _motion: Array = []
+var _pose := PackedFloat32Array()
 var _flash_light: OmniLight3D
 var _flash_time := 0.0
 var _recoil := Vector3.ZERO      # yaw (x), pitch up (y), back (z)
@@ -98,6 +108,8 @@ func _tube(parent: Node3D, material: String, radius: float, length: float, at: V
 func _ready() -> void:
 	_guns = [_build_rifle(), _build_pistol()]
 	_guns[1].visible = false
+	if detailed:
+		_use_models()
 	_flash_light = OmniLight3D.new()
 	_flash_light.light_color = Color(1.0, 0.72, 0.38)
 	_flash_light.omni_range = 6.0
@@ -107,15 +119,59 @@ func _ready() -> void:
 	add_child(_flash_light)
 
 
+## Replaces the box-built weapons with the detailed models, keeping the animated nodes.
+func _use_models() -> void:
+	var arms: Node = load("res://models/arms.glb").instantiate()
+	_motion = load("res://models/reload.json").data
+	_pose.resize(19)
+	for index in 2:
+		var gun := _guns[index]
+		var bolt := _bolts[index]
+		var magazine := _magazines[index]
+		for child in gun.get_children():
+			if child not in [bolt, magazine, _muzzles[index], _flashes[index]]:
+				child.free()
+		for child in bolt.get_children() + magazine.get_children():
+			child.free()
+		var model: Node = load("res://models/%s.glb" % ["rifle", "pistol"][index]).instantiate()
+		_adopt(model, "body", gun)
+		_adopt(model, "magazine", magazine).position -= MAGAZINE_REST[index]
+		if index == 1:
+			_adopt(model, "slide", bolt)
+		var prefix := "rifle" if index == 0 else "pistol"
+		_trigger.append(_adopt(arms, prefix + "R", gun))
+		_support.append(_adopt(arms, prefix + "L", gun))
+		model.free()
+		var at := Vector3(0, 0.064, -0.463) if index == 0 else Vector3(0, 0.043, -0.144)
+		_muzzles[index].position = at
+		_flashes[index].position = at + Vector3(0, 0, -0.02)
+	arms.free()
+	var dot := SphereMesh.new()
+	dot.radius = 0.0011
+	dot.height = 0.0022
+	_part(_guns[0], dot, _emissive(Color(1.0, 0.055, 0.025), 5.0), Vector3(0, 0.1325, -0.087))
+
+
+## Copies a mesh of a glTF scene into the weapon, with the viewmodel projection.
+func _adopt(model: Node, part: String, parent: Node3D, tint := 1.0, metal := 1.0, rough := 1.0) -> MeshInstance3D:
+	var source := model.find_child(part, true, false) as MeshInstance3D
+	var maps := source.mesh.surface_get_material(0) as StandardMaterial3D
+	var material := ShaderMaterial.new()
+	material.shader = preload("res://viewmodel_textured.gdshader")
+	material.set_shader_parameter("paint", maps.albedo_texture)
+	material.set_shader_parameter("packed_rm", maps.roughness_texture)
+	material.set_shader_parameter("relief", maps.normal_texture)
+	material.set_shader_parameter("tint", tint)
+	material.set_shader_parameter("metal", metal)
+	material.set_shader_parameter("rough", rough)
+	return _part(parent, source.mesh, material, source.position, source.rotation_degrees)
+
+
 func _emissive(color: Color, energy: float) -> ShaderMaterial:
 	var material := ShaderMaterial.new()
-	material.shader = VIEWMODEL
-	material.set_shader_parameter("albedo", Color(0.02, 0.02, 0.02))
-	material.set_shader_parameter("metallic", 0.0)
-	material.set_shader_parameter("roughness", 0.3)
+	material.shader = preload("res://viewmodel_dot.gdshader")
 	material.set_shader_parameter("emission", color)
 	material.set_shader_parameter("emission_energy", energy)
-	material.set_shader_parameter("grain", 0.0)
 	return material
 
 
@@ -328,7 +384,7 @@ func land(strength: float) -> void:
 
 ## `camera_fov`: scene camera field of view; `speed`: horizontal speed; `reload`: 0..1 reload
 ## progress (0 = not reloading); `look`: mouse movement this frame (radians).
-func update(delta: float, camera_fov: float, new_weapon: int, aiming: bool, speed: float, grounded: bool, sprinting: bool, reload: float, look: Vector2) -> void:
+func update(delta: float, camera_fov: float, new_weapon: int, aiming: bool, speed: float, grounded: bool, sprinting: bool, reload: float, look: Vector2, empty := false) -> void:
 	weapon = new_weapon
 	# When aiming, the weapon's field of view also narrows a bit (the sight comes closer).
 	_fov_scale = tan(deg_to_rad(camera_fov) * 0.5) / tan(deg_to_rad(lerpf(VIEW_FOV, VIEW_FOV * 0.78, aim)) * 0.5)
@@ -361,19 +417,41 @@ func update(delta: float, camera_fov: float, new_weapon: int, aiming: bool, spee
 	var bob := Vector3(cos(_bob_phase) * 0.006, -absf(sin(_bob_phase)) * 0.007, 0.0) * _bob * bob_scale
 
 	var gun := _guns[_shown_weapon]
-	var base: Vector3 = HIP[_shown_weapon].lerp(AIM[_shown_weapon], aim)
+	var hip: Vector3 = (MODEL_HIP if detailed else HIP)[_shown_weapon]
+	var base := hip.lerp((MODEL_AIM if detailed else AIM)[_shown_weapon], aim)
 	_fire_hold = maxf(_fire_hold - delta, 0.0)
 	var want_sprint := 1.0 if sprinting and grounded and aim < 0.2 and reload <= 0.0 and _fire_hold <= 0.0 else 0.0
 	_sprint = lerpf(_sprint, want_sprint, 1.0 - exp(-delta * (9.0 if want_sprint > 0.0 else 22.0)))
 	var sprint := _sprint
 	gun.position = base + bob + Vector3(_sway.x * 0.2, _sway.y * 0.2 - _land * 0.025 - _lowered * 0.2, _recoil.z * 0.02 + sprint * 0.03)
 	var rot := Vector3(_recoil.y * 0.03 + _sway.y * 0.5 - _lowered * 0.9, _recoil.x * 0.012 + _sway.x * 0.6, _sway.x * 0.9 + cos(_bob_phase) * 0.01 * _bob * bob_scale)
+	if detailed:
+		rot += MODEL_TURN[_shown_weapon] * (1.0 - aim)
 	rot += Vector3(-0.18, 0.55, 0.15) * sprint * (1.0 - aim)
 
 	# Reload: the weapon tilts and lowers; the magazine drops and a new one is inserted.
 	var magazine := _magazines[_shown_weapon]
 	var rest: Vector3 = MAGAZINE_REST[_shown_weapon]
-	if reload > 0.0:
+	if detailed:
+		var frames: Array = _motion[_shown_weapon]
+		var time := (reload if weapon == _shown_weapon else 0.0) * (frames.size() - 1)
+		var frame := mini(floori(time), frames.size() - 2)
+		for k in _pose.size():
+			_pose[k] = lerpf(frames[frame][k], frames[frame + 1][k], time - frame)
+		gun.position += Vector3(_pose[0], _pose[1], _pose[2])
+		rot += Vector3(_pose[3], _pose[4], _pose[5])
+		magazine.position = rest + Vector3(_pose[6], _pose[7], _pose[8])
+		magazine.rotation = Vector3(_pose[9], _pose[10], _pose[11])
+		# Rotate around the magazine pivot while maintaining contact with its surface.
+		var left := _support[_shown_weapon]
+		left.basis = magazine.basis
+		left.position = magazine.position - left.basis * rest + Vector3(_pose[12], _pose[13], _pose[14])
+		left.set_blend_shape_value(0, _pose[15])
+		left.set_blend_shape_value(1, _pose[16])
+		_trigger[_shown_weapon].set_blend_shape_value(0, _pose[17])
+		if _shown_weapon == 1 and empty and reload > 0.0:
+			_bolts[1].position.z = _pose[18] * 0.031
+	elif reload > 0.0:
 		var t := reload
 		var tilt := smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.84, 1.0, t))
 		rot += Vector3(0.3, 0.12, -0.55) * tilt
