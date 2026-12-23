@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { chamferBox, softTexture, srgb } from './world.js';
 
 export const PLAYER_COLORS = [[0.2, 0.75, 1.0], [1.0, 0.5, 0.15], [0.95, 0.25, 0.75], [0.55, 1.0, 0.25]];
@@ -25,6 +26,33 @@ function box(parent, mat, size, at, rotation = [0, 0, 0], bevel = 0.02) {
   mesh.castShadow = true;
   parent.add(mesh);
   return mesh;
+}
+
+// Each joint has the same shape across player slots. Reuse its geometry, but
+// keep the player-specific accent material and all moving children separate.
+const jointGeometry = new Map();
+function batchJoint(joint, name) {
+  const groups = new Map();
+  for (const child of joint.children) {
+    if (!child.isMesh || child.geometry.index) continue;
+    if (!groups.has(child.material)) groups.set(child.material, []);
+    groups.get(child.material).push(child);
+  }
+  let index = 0;
+  for (const [mat, parts] of groups) {
+    if (parts.length < 2) continue;
+    const key = name + index++;
+    if (!jointGeometry.has(key)) {
+      jointGeometry.set(key, mergeGeometries(parts.map(part => {
+        part.updateMatrix();
+        return part.geometry.clone().applyMatrix4(part.matrix);
+      })));
+    }
+    const merged = new THREE.Mesh(jointGeometry.get(key), mat);
+    merged.castShadow = true;
+    joint.remove(...parts);
+    joint.add(merged);
+  }
 }
 
 /// The detailed soldier shared by all avatars; null until loaded (then boxes are used).
@@ -170,6 +198,9 @@ export class Avatar {
     muzzle.position.set(0.07, 0.17, -1.0);
     upper.add(muzzle);
     this._muzzle = muzzle;
+    batchJoint(body, 'body');
+    batchJoint(upper, 'upper');
+    this._legs.forEach((hip, i) => batchJoint(hip, 'leg' + i + ':'));
   }
 
   muzzlePosition() {

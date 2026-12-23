@@ -39,7 +39,7 @@ const isTouch = params.has('touch') || (navigator.maxTouchPoints > 0 && matchMed
 const isMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform ?? '');
 // Aim toggles by default on Macs: a trackpad or Magic Mouse cannot hold the right button and
 // click the left one at the same time, so a held aim made firing while aiming impossible.
-const settings = { mouse: 0.0022, touch: 0.0052, volume: 0.8, quality: isTouch ? 0 : 2, aimToggle: isMac };
+const settings = { mouse: 0.0022, touch: 0.0052, volume: 0.8, quality: isTouch ? 1 : 2, aimToggle: isMac };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('skirmish.settings') ?? '{}')); } catch { /* private mode */ }
 // A phone may have a desktop High/Ultra setting stored, or a bookmarked
 // ?quality=2 URL. Never enable the desktop render targets on touch controls.
@@ -62,7 +62,7 @@ const pixelRatio = () => Math.min(window.devicePixelRatio, isTouch ? mobileScale
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(78, 1, 0.05, 600);
 camera.rotation.order = 'YXZ';
-const world = new World(scene, renderer, worldQuality);
+const world = new World(scene, renderer, worldQuality, isTouch);
 if (isTouch) world.sun.shadow.mapSize.set(512, 512);
 const weapon = new WeaponView(world);
 const fx = new Effects(scene);
@@ -303,6 +303,7 @@ function begin() {
   seen.clear();
   for (const avatar of avatars.values()) scene.remove(avatar.group);
   avatars.clear();
+  lastShadow = 0;
   fx.clearDecals();
   menu.visible = false;
   $('pause').hidden = true;
@@ -759,6 +760,7 @@ function idleCamera() {
 }
 
 let last = performance.now();
+let nextMobileFrame = 0;
 let lastLog = 0;
 let lastShadow = 0;
 let slowWindows = 0;
@@ -766,9 +768,9 @@ let fastWindows = 0;
 
 // Change the 3D buffer only after sustained pressure. HUD and touch coordinates stay in CSS pixels.
 function adaptResolution(fps) {
-  slowWindows = fps < 42 ? slowWindows + 1 : 0;
-  fastWindows = fps >= 57 ? fastWindows + 1 : 0;
-  const step = slowWindows >= 3 ? -0.125 : fastWindows >= 12 ? 0.125 : 0;
+  slowWindows = fps < 55 ? slowWindows + 1 : 0;
+  fastWindows = fps >= 59 ? fastWindows + 1 : 0;
+  const step = slowWindows >= (fps < 40 ? 2 : 3) ? -0.125 : fastWindows >= 12 ? 0.125 : 0;
   if (!step) return;
   slowWindows = fastWindows = 0;
   // Reserve the last reduction for severe drops. Don't oscillate at a 30 Hz cap.
@@ -781,11 +783,21 @@ function adaptResolution(fps) {
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const delta = Math.min((now - last) / 1000, 0.1);
+  // Use a rolling deadline so fractional refresh intervals don't accumulate drift.
+  // Never skip a normal 60 Hz frame after a stall.
+  const interval = now - last;
+  if (isTouch) {
+    const period = 1000 / 60;
+    if (interval < period - 1 && now < nextMobileFrame - 1) return;
+    nextMobileFrame = now - nextMobileFrame >= period
+      ? now + period
+      : Math.min(now, nextMobileFrame) + period;
+  }
+  const delta = Math.min(interval / 1000, 0.1);
   last = now;
   elapsed += delta;
   fpsFrames += 1;
-  fpsTime += delta;
+  fpsTime += interval / 1000;
   if (fpsTime >= 0.5) {
     fpsShown = Math.round(fpsFrames / fpsTime);
     if (isTouch && playing && !paused && !document.hidden) adaptResolution(fpsShown);
@@ -804,7 +816,7 @@ function frame(now) {
   sfx.listen(camera.position, tmp.a, camera.up);
   world.road?.update(renderer, scene, camera, world.floor, now);
   // Static scenery dominates the shadow pass. Refresh moving shadows at 10 Hz on Low.
-  if (worldQuality === 0 && now - lastShadow >= 100) {
+  if (worldQuality === 0 && (avatars.size || lastShadow === 0) && now - lastShadow >= 100) {
     world.sun.shadow.needsUpdate = true;
     lastShadow = now;
   }

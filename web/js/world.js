@@ -225,9 +225,9 @@ void surface() {
 #ifdef SURF_FAST
     vec3 grit = grain;
     float n1 = clamp(texture2D(uAsphalt, uv * 0.043).r * 5.0, 0.0, 1.0);
-    float puddle = smoothstep(0.54, 0.76, n1 - 0.18 * n2);
+    float puddle = smoothstep(0.46, 0.82, n1 - 0.09 * n2);
     albedo = grit * vec3(1.1, 1.0, 0.9) * (1.0 - 0.65 * puddle);
-    rough = mix(0.76, 0.15, puddle);
+    rough = mix(0.76, 0.22, puddle);
 #else
     vec3 grit = texture2D(uAsphalt, uv * 0.19).rgb;
     // A second, rotated layer hides the repeat of the tile.
@@ -576,9 +576,52 @@ function mulberry32(seed) {
   };
 }
 
+// Bake the panel projection once on the CPU. The phone draws one static mesh
+// per texture, with a single lookup for paint, fasteners and weathering.
+function mobilePanel(mesh, box, face) {
+  const geometry = mesh.geometry.clone();
+  const { position, normal } = geometry.attributes;
+  const uv = [], colors = [];
+  const tint = srgb(...MATERIALS[box.m].base);
+  const container = box.m.startsWith('container_');
+  const point = new THREE.Vector3(), worldPoint = new THREE.Vector3();
+  for (let i = 0; i < position.count; i++) {
+    point.fromBufferAttribute(position, i);
+    const nx = normal.getX(i), ny = normal.getY(i), nz = normal.getZ(i);
+    const side = Math.abs(nx) > Math.abs(nz);
+    const horizontal = side ? -point.z * Math.sign(nx) : point.x * Math.sign(nz);
+    const worldY = worldPoint.copy(point).applyMatrix4(mesh.matrix).y;
+    const shade = 0.62 + 0.38 * THREE.MathUtils.smoothstep(worldY, 0, 0.6);
+    if (face) {
+      // Keep the bevel inside the photograph instead of sampling its white border.
+      const cap = Math.abs(ny) > 0.9;
+      const u = 0.5 + 0.47 * (cap ? point.x / box.h[0] : horizontal / box.h[side ? 2 : 0]);
+      const v = 0.5 + (cap ? 0.32 * point.z / box.h[2] : -0.47 * point.y / box.h[1]);
+      for (let k = 0; k < 2; k++) {
+        const top = THREE.MathUtils.lerp(face.top[k], face.top[k + 2], u);
+        const bottom = THREE.MathUtils.lerp(face.bottom[k], face.bottom[k + 2], u);
+        uv.push(THREE.MathUtils.lerp(top, bottom, v));
+      }
+      const gain = shade * face.gain;
+      if (container) {
+        colors.push(...tint.toArray().map(c => gain * (0.13 + 3.3 * c)));
+      } else {
+        colors.push(gain, gain, gain);
+      }
+    } else {
+      uv.push((side ? point.z : point.x) * 0.35, (Math.abs(ny) > 0.9 ? point.z : point.y) * 0.35);
+      colors.push(...tint.toArray().map(c => c * shade * 7));
+    }
+  }
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  return geometry.applyMatrix4(mesh.matrix);
+}
+
 export class World {
   /// `quality`: 0 low (phone), 1 medium, 2 high.
-  constructor(scene, renderer, quality) {
+  constructor(scene, renderer, quality, mobile = false) {
+    this.mobile = mobile;
     this.scene = scene;
     this.quality = quality;
     this.road = quality >= 2 ? new RoadReflection() : null;
@@ -614,7 +657,18 @@ export class World {
         groups[key + '_fittings'] = groups[key].filter(item => item.box >= 0);
       }
     }
+    const panels = new Map();
+    const batches = new Map();
     await Promise.all([
+      ...(this.mobile ? ['crate', 'container', 'barrier'] : []).map(async name => {
+        try {
+          const map = await texture(name + '-face');
+          map.flipY = false;
+          panels.set(name, map);
+        } catch {
+          // A missing image falls back to the original procedural surface.
+        }
+      }),
       texture('sunset').then(map => { this.sky.material.uniforms.uSky.value = map; }),
       texture('asphalt').then(map => { asphaltUniform.value = map; }),
       ...Object.entries(groups).map(async ([name, items]) => {
@@ -671,6 +725,17 @@ export class World {
       mesh.updateMatrix();
       // Keep the original boxes as inexpensive ray targets for impact effects.
       mesh.visible = !detailed.has(index);
+      if (this.mobile && mesh.visible) {
+        const name = b.m.startsWith('container_') ? 'container' : b.m;
+        const map = panels.get(name);
+        if (map || name === 'steel' || name === 'plaster') {
+          const key = map ?? asphaltUniform.value;
+          if (!batches.has(key)) batches.set(key, []);
+          batches.get(key).push(mobilePanel(mesh, b, map && level.faces[name]));
+          // Keep the individual transforms for bullet raycasts.
+          mesh.visible = false;
+        }
+      }
       if (b.m === 'ground') this.floor = mesh;
       if (b.m === 'wall' && this.scene.getObjectByName('wall')) {
         // Recess the opaque backing so the relief on each panel stays visible.
@@ -683,6 +748,13 @@ export class World {
       }
       this.scene.add(mesh);
       if (b.solid) this.solids.push(mesh);
+    }
+    for (const [map, parts] of batches) {
+      const material = new THREE.MeshLambertMaterial({ map, vertexColors: true });
+      material.onBeforeCompile = shader => addHaze(shader);
+      const batch = new THREE.Mesh(mergeGeometries(parts), material);
+      batch.castShadow = batch.receiveShadow = true;
+      this.scene.add(batch);
     }
     // At low quality only the longest-range lights are on.
     const lights = [...level.lights].sort((a, b) => b.range - a.range).slice(0, this.quality === 0 ? 2 : level.lights.length);
