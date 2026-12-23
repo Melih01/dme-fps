@@ -3,6 +3,7 @@
 // procedural surface details share the same layout. Collision lives in the simulation (WebAssembly);
 // rays are cast against these meshes only to find the normal of the surface a tracer hits.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /// Material name → shader parameters (colors in linear space).
 const MATERIALS = {
@@ -144,6 +145,16 @@ void surface() {
   vec2 uv = vSurfUv;
   vec2 seed = vSurfSeed;
   bool top = vSurfTop > 0.5;
+#ifdef SURF_FAST
+  // Use the mipmapped aggregate for mottling instead of evaluating nested noise
+  // and crack neighbourhoods per fragment. Retain the contact map and lane paint.
+  vec3 grain = texture2D(uAsphalt, uv * 0.19 + seed).rgb;
+  float n2 = clamp(grain.r * 5.0, 0.0, 1.0);
+  vec3 albedo = mix(uBase, uAlt, n2) * (0.83 + n2 * 0.38);
+  float rough = uRough;
+  float metal = uMetal;
+  vec2 shift = vec2(0.0);
+#else
   vec2 p = uv * uNoise + seed;
   float n1 = surfFbm(p);
   float n2 = surfFbm(p * 4.3 + 7.0);
@@ -162,6 +173,7 @@ void surface() {
     albedo *= 1.0 - uSpeckle * 0.3 * dots;
     albedo += uSpeckle * 0.05 * smoothstep(0.8, 0.9, surfNoise(uv * 61.0 + 3.0));
   }
+#endif
   if (uCorrugation > 0.0 && !top) {
     float phase = uv.x * uCorrFreq;
     shift.x -= cos(phase) * uCorrugation * 0.9;
@@ -186,6 +198,7 @@ void surface() {
   float edge = smoothstep(0.08, 0.22, vSurfEdge) * uWear * (0.55 + 0.45 * n2);
   albedo = mix(albedo, albedo * 1.55 + vec3(0.03), edge);
   rough = mix(rough, rough * 0.75, edge);
+#ifndef SURF_FAST
   if (uDirt > 0.0 && !top) {
     float low = smoothstep(1.4, 0.0, vSurfWorldY) * (0.5 + 0.8 * n1);
     float streak = smoothstep(0.55, 0.8, surfFbm(vec2(uv.x * 2.6 + seed.x, uv.y * 0.25)));
@@ -194,6 +207,7 @@ void surface() {
     rough = mix(rough, 0.95, grime);
     metal *= 1.0 - grime;
   }
+#endif
   if (uSteel && !top) {
     float oxide = texture2D(uAsphalt, uv * vec2(0.27, 0.54)).r;
     float seam = abs(fract(uv.x / 1.25 + 0.5) - 0.5) * 1.25;
@@ -208,6 +222,13 @@ void surface() {
   }
 #ifdef SURF_GROUND
   if (top) {
+#ifdef SURF_FAST
+    vec3 grit = grain;
+    float n1 = clamp(texture2D(uAsphalt, uv * 0.043).r * 5.0, 0.0, 1.0);
+    float puddle = smoothstep(0.54, 0.76, n1 - 0.18 * n2);
+    albedo = grit * vec3(1.1, 1.0, 0.9) * (1.0 - 0.65 * puddle);
+    rough = mix(0.76, 0.15, puddle);
+#else
     vec3 grit = texture2D(uAsphalt, uv * 0.19).rgb;
     // A second, rotated layer hides the repeat of the tile.
     vec3 broad = texture2D(uAsphalt, mat2(0.8, -0.6, 0.6, 0.8) * uv * 0.057).rgb;
@@ -246,6 +267,7 @@ void surface() {
     rough = mix(rough, 0.29 + 0.1 * n2, damp * (1.0 - puddle));
     rough = mix(rough, 0.06, puddle);
     shift *= 1.0 - 0.97 * puddle;
+#endif
     float lane = (1.0 - smoothstep(0.06, 0.09, abs(abs(uv.x) - 12.0))) * step(0.35, fract(uv.y / 4.0));
     lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
     lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15,fract(uv.y / 3.5));
@@ -392,7 +414,7 @@ class RoadReflection {
   }
 }
 
-function surfaceMaterial(spec, mirror) {
+function surfaceMaterial(spec, mirror, fast) {
   const uniforms = {
     uBase: { value: srgb(...spec.base) },
     uAlt: { value: srgb(...spec.alt) },
@@ -415,6 +437,7 @@ function surfaceMaterial(spec, mirror) {
   };
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff });
   if (spec.wet) material.defines.SURF_GROUND = 1;
+  if (fast) material.defines.SURF_FAST = 1;
   if (spec.emissive) {
     material.emissive = srgb(...spec.emissive);
     material.emissiveIntensity = spec.emissiveIntensity ?? 1;
@@ -563,13 +586,13 @@ export class World {
     this.materials = {};
     this.raycaster = new THREE.Raycaster();
     this.sunDirection = sunRay.clone().negate();
-    this.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    this.anisotropy = Math.min(quality === 0 ? 1 : 4, renderer.capabilities.getMaxAnisotropy());
     this._buildSky();
     this._buildLights();
   }
 
   material(name) {
-    if (!this.materials[name]) this.materials[name] = surfaceMaterial(MATERIALS[name], name === 'ground' && this.road);
+    if (!this.materials[name]) this.materials[name] = surfaceMaterial(MATERIALS[name], name === 'ground' && this.road, this.quality === 0);
     return this.materials[name];
   }
 
@@ -662,7 +685,7 @@ export class World {
       if (b.solid) this.solids.push(mesh);
     }
     // At low quality only the longest-range lights are on.
-    const lights = [...level.lights].sort((a, b) => b.range - a.range).slice(0, this.quality === 0 ? 5 : level.lights.length);
+    const lights = [...level.lights].sort((a, b) => b.range - a.range).slice(0, this.quality === 0 ? 2 : level.lights.length);
     for (const l of lights) {
       const light = new THREE.PointLight(srgb(l.color[0], l.color[1], l.color[2]), l.energy * 2.6, l.range, 1.7);
       light.position.set(l.p[0], l.p[1], l.p[2]);
@@ -718,6 +741,10 @@ export class World {
     const sun = new THREE.DirectionalLight(srgb(1.0, 0.75, 0.50), 6.8);
     sun.position.copy(this.sunDirection).multiplyScalar(-70);
     sun.castShadow = true;
+    if (this.quality === 0) {
+      sun.shadow.autoUpdate = false;
+      sun.shadow.needsUpdate = true;
+    }
     const size = this.quality >= 2 ? 4096 : this.quality === 1 ? 2048 : 1024;
     sun.shadow.mapSize.set(size, size);
     const camera = sun.shadow.camera;
@@ -776,14 +803,11 @@ export class World {
     const dark = new THREE.MeshStandardMaterial({ color: srgb(0.035, 0.04, 0.055), roughness: 0.95 });
     const beacon = new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 0.6, 0.3) });
     const window = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.5, 1.8, 0.9) });
+    // The distant skyline never moves. Batch its tiny windows, beacons and buildings.
+    const batches = new Map();
     const add = (geometry, material, x, y, z, rotation = 0) => {
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.set(x, y, z);
-      mesh.rotation.y = rotation;
-      mesh.matrixAutoUpdate = false;
-      mesh.updateMatrix();
-      this.scene.add(mesh);
-      return mesh;
+      if (!batches.has(material)) batches.set(material, []);
+      batches.get(material).push(geometry.rotateY(rotation).translate(x, y, z));
     };
     for (let i = 0; i < 26; i++) {
       const angle = (Math.PI * 2 * i) / 26 + range(-0.08, 0.08);
@@ -806,12 +830,15 @@ export class World {
     for (const [p, s] of [[[-34, 16, -52], [1.6, 32, 1.6]], [[-22, 16, -52], [1.6, 32, 1.6]], [[-20, 33, -52], [46, 2.2, 2.4]]]) {
       add(new THREE.BoxGeometry(s[0], s[1], s[2]), dark, p[0], p[1], p[2]);
     }
+    for (const [material, parts] of batches) {
+      this.scene.add(new THREE.Mesh(mergeGeometries(parts), material));
+    }
   }
 
   /// Captures a cube map of the scene once and uses it for ambient light and reflections: wet
   /// ground and metals reflect not just the sky but also containers, walls and lamps.
   captureReflections(renderer) {
-    const target = new THREE.WebGLCubeRenderTarget(256, { type: THREE.HalfFloatType });
+    const target = new THREE.WebGLCubeRenderTarget(this.quality === 0 ? 128 : 256, { type: THREE.HalfFloatType });
     const probe = new THREE.CubeCamera(0.1, 500, target);
     probe.position.set(0, 3.2, 11);
     probe.update(renderer, this.scene);

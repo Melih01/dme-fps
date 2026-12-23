@@ -511,8 +511,7 @@ func _read_input() -> Array:
 			return [Vector2.ZERO, 0]
 		_look += _touch.take_look() * touch_sensitivity * lerpf(1.0, 0.5, weapon.aim)
 		var held := _touch.buttons
-		# Sprint when the stick is pushed fully forward.
-		if _touch.move.y < -0.92:
+		if _touch.sprinting:
 			held |= BTN_SPRINT
 		return [_touch.move, held]
 	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:

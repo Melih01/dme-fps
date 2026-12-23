@@ -24,6 +24,7 @@ const LAYOUT := {
 var safe_area: SkirmishSafeArea
 ## Movement axis: x right (+), y back (+); length 1 when the stick is fully pushed.
 var move := Vector2.ZERO
+var sprinting := false
 var buttons := 0
 var _look := Vector2.ZERO
 var _stick_touch := -1
@@ -112,6 +113,7 @@ func _release(index: int) -> void:
 	if index == _stick_touch:
 		_stick_touch = -1
 		move = Vector2.ZERO
+		sprinting = false
 	if index == _look_touch:
 		_look_touch = -1
 	if _held.has(index):
@@ -129,6 +131,13 @@ func _update_buttons() -> void:
 func _update_move() -> void:
 	var offset := (_stick_now - _stick_origin) / STICK_RADIUS
 	move = offset.limit_length(1.0)
+	var reach := move.length()
+	if sprinting:
+		sprinting = reach > 0.66 and move.y < -0.45
+	else:
+		sprinting = reach >= 0.9 and move.y <= -0.72
+	if sprinting:
+		move = move.normalized()
 
 
 ## Clears held state when leaving the match or dying.
@@ -139,6 +148,7 @@ func reset() -> void:
 	_aim_on = false
 	scores_on = false
 	move = Vector2.ZERO
+	sprinting = false
 	buttons = 0
 	_look = Vector2.ZERO
 	queue_redraw()

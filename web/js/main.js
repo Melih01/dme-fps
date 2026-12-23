@@ -46,12 +46,14 @@ const saveSettings = () => { try { localStorage.setItem('skirmish.settings', JSO
 
 const statusEl = $('status');
 const canvas = $('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality < 1, powerPreference: 'high-performance' });
+const mobileLow = isTouch && quality === 0;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality < 1 && !mobileLow, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = 1.15;
-const pixelRatio = () => Math.min(window.devicePixelRatio, quality >= 2 ? 1.5 : 1.25);
+let mobileScale = 1;
+const pixelRatio = () => Math.min(window.devicePixelRatio, mobileLow ? mobileScale : quality >= 2 ? 1.5 : 1.25);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(78, 1, 0.05, 600);
@@ -240,8 +242,7 @@ function readInput() {
     look.x += delta.x * scale;
     look.y += delta.y * scale;
     let buttons = touch.buttons;
-    // Sprint when the stick is pushed all the way forward.
-    if (touch.move.y < -0.92) buttons |= BTN.sprint;
+    if (touch.sprinting) buttons |= BTN.sprint;
     return [touch.move.x, touch.move.y, buttons];
   }
   if (document.pointerLockElement !== canvas) return [0, 0, 0];
@@ -751,6 +752,22 @@ function idleCamera() {
 
 let last = performance.now();
 let lastLog = 0;
+let lastShadow = 0;
+let slowWindows = 0;
+let fastWindows = 0;
+
+// Change the 3D buffer only after sustained pressure. HUD and touch coordinates stay in CSS pixels.
+function adaptResolution(fps) {
+  slowWindows = fps < 42 ? slowWindows + 1 : 0;
+  fastWindows = fps >= 57 ? fastWindows + 1 : 0;
+  const step = slowWindows >= 3 ? -0.125 : fastWindows >= 12 ? 0.125 : 0;
+  if (!step) return;
+  slowWindows = fastWindows = 0;
+  const next = clamp(mobileScale + step, 0.75, 1);
+  if (next === mobileScale) return;
+  mobileScale = next;
+  renderer.setPixelRatio(pixelRatio());
+}
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -761,6 +778,7 @@ function frame(now) {
   fpsTime += delta;
   if (fpsTime >= 0.5) {
     fpsShown = Math.round(fpsFrames / fpsTime);
+    if (mobileLow && playing && !paused && !document.hidden) adaptResolution(fpsShown);
     fpsFrames = 0;
     fpsTime = 0;
   }
@@ -775,6 +793,11 @@ function frame(now) {
   camera.getWorldDirection(tmp.a);
   sfx.listen(camera.position, tmp.a, camera.up);
   world.road?.update(renderer, scene, camera, world.floor, now);
+  // Static scenery dominates the shadow pass. Refresh moving shadows at 10 Hz on Low.
+  if (quality === 0 && now - lastShadow >= 100) {
+    world.sun.shadow.needsUpdate = true;
+    lastShadow = now;
+  }
   if (composer) {
     composer.render(delta);
   } else {

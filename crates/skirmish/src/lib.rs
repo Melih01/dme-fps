@@ -374,7 +374,7 @@ impl Game for Skirmish {
     const MAX_ENTITIES: u32 = 32;
     const CONTENT: &'static [u8] = LEVEL.as_bytes();
     /// 2: protection against sinking into the floor (changed the result of character movement).
-    const RULES: u32 = 2;
+    const RULES: u32 = 3;
 
     fn register(layout: &mut LayoutBuilder) {
         layout.component::<Player>("Player").resource::<Match>("Match");
@@ -798,6 +798,34 @@ mod tests {
     }
 
     #[test]
+    fn sprint_up_both_ramps_without_hitting_cover() {
+        for side in [-1.0_f32, 1.0] {
+            for lane in [-1.0, 0.0, 1.0] {
+                let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 3, players: 1 });
+                let player = players(&sim)[0];
+                let at = Vector::new(side * 13.0, CENTER_Y + 0.02, lane);
+                let body = sim.world.physics.body_mut(player.body).unwrap();
+                body.set_translation(at, true);
+                body.set_next_kinematic_translation(at);
+                for _ in 0..10 {
+                    sim.step(&[Input::default()]);
+                }
+                let run = Input::new(0.0, -1.0, BTN_SPRINT, side * std::f32::consts::FRAC_PI_2, 0.0);
+                for tick in 0..85 {
+                    let prev = position(&sim, &player);
+                    sim.step(&[run]);
+                    let next = position(&sim, &player);
+                    if tick > 10 && side * prev.x > 4.5 {
+                        assert!((prev.x - next.x) * side > 0.05, "blocked at {prev:?}");
+                    }
+                }
+                let end = position(&sim, &player);
+                assert!(side * end.x < 4.5 && end.y > CENTER_Y + 2.3, "missed deck at {end:?}");
+            }
+        }
+    }
+
+    #[test]
     fn players_stand_on_the_ground_and_walk_forward() {
         let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 3, players: 1 });
         for _ in 0..30 {
@@ -1033,12 +1061,16 @@ mod tests {
             let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 0xD0D0 + players_count as u64, players: players_count });
             let mut lowest = f32::MAX;
             let mut deaths = 0;
+            let mut previous = 0;
             for _ in 0..40_000 {
                 let tick = sim.tick();
                 let inputs: Vec<Input> = (0..players_count as usize).map(|s| hunt_input(&sim, s, tick)).collect();
                 sim.step(&inputs);
                 let ps = players(&sim);
-                deaths = ps.iter().map(|p| p.deaths).sum();
+                // Scoreboards reset every round. Count all deaths in the 40,000-tick run.
+                let round_deaths: u32 = ps.iter().map(|p| p.deaths).sum();
+                deaths += round_deaths.saturating_sub(previous);
+                previous = round_deaths;
                 for p in &ps {
                     if p.respawn > 0 {
                         continue;

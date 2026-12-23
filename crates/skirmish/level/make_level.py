@@ -117,7 +117,8 @@ crate(8.5, -5.5, yaw=10)
 crate(2.5, 8.5, yaw=35)
 
 # --- Concrete barriers (1.1 m): cover without crouching -------------------------------------
-pair("barrier", (-9.5, 0.55, -1.5), (0.3, 0.55, 2.2))
+# Keep both concrete ends outside the ramp rails (outer edge at 1.74 m).
+pair("barrier", (-9.5, 0.55, -4.25), (0.3, 0.55, 2.2))
 pair("barrier", (1.5, 0.55, -12.0), (2.2, 0.55, 0.3))
 pair("barrier", (-15.0, 0.55, 12.5), (2.0, 0.55, 0.3), yaw=35)
 pair("barrier", (-2.0, 0.55, 19.0), (0.3, 0.55, 1.8))
