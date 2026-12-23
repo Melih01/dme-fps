@@ -5,7 +5,7 @@
 // URL options (for testing): `?offline=N` N players without network, `?autoplay=hunt` test
 // drive, `?drive=quick` quick match on load, `?profile=name` separate guest account,
 // `?gateway=ws://address` a different gateway, `?quality=0..3` graphics quality (0 low, 1 medium,
-// 2 high, 3 ultra).
+// 2 high, 3 ultra). Touch uses 0 for performance and 1..3 for detailed weapons.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -41,24 +41,29 @@ const isMac = /Mac/.test(navigator.userAgentData?.platform ?? navigator.platform
 // click the left one at the same time, so a held aim made firing while aiming impossible.
 const settings = { mouse: 0.0022, touch: 0.0052, volume: 0.8, quality: isTouch ? 0 : 2, aimToggle: isMac };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('skirmish.settings') ?? '{}')); } catch { /* private mode */ }
-const quality = params.has('quality') ? Number(params.get('quality')) : settings.quality;
+// A phone may have a desktop High/Ultra setting stored, or a bookmarked
+// ?quality=2 URL. Never enable the desktop render targets on touch controls.
+const qualityKey = isTouch ? 'mobileQuality' : 'quality';
+const requested = Number(params.get('quality') ?? settings[qualityKey] ?? settings.quality);
+const quality = Number.isInteger(requested) ? clamp(requested, 0, isTouch ? 1 : 3) : 0;
+const worldQuality = isTouch ? 0 : quality;
 const saveSettings = () => { try { localStorage.setItem('skirmish.settings', JSON.stringify(settings)); } catch { /* private mode */ } };
 
 const statusEl = $('status');
 const canvas = $('view');
-const mobileLow = isTouch && quality === 0;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality < 1 && !mobileLow, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 0 && !isTouch, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = 1.15;
 let mobileScale = 1;
-const pixelRatio = () => Math.min(window.devicePixelRatio, mobileLow ? mobileScale : quality >= 2 ? 1.5 : 1.25);
+const pixelRatio = () => Math.min(window.devicePixelRatio, isTouch ? mobileScale : quality >= 2 ? 1.5 : 1.25);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(78, 1, 0.05, 600);
 camera.rotation.order = 'YXZ';
-const world = new World(scene, renderer, quality);
+const world = new World(scene, renderer, worldQuality);
+if (isTouch) world.sun.shadow.mapSize.set(512, 512);
 const weapon = new WeaponView(world);
 const fx = new Effects(scene);
 const sfx = new Audio();
@@ -69,7 +74,7 @@ document.body.classList.toggle('touch', isTouch);
 
 let composer = null;
 let ao = null;
-if (quality >= 1) {
+if (worldQuality >= 1) {
   const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: quality >= 2 ? 4 : 2 });
   composer = new EffectComposer(renderer, target);
   composer.addPass(new RenderPass(scene, camera));
@@ -359,7 +364,9 @@ function buildPause() {
     <label>${touch ? 'Look sensitivity' : 'Mouse sensitivity'}<input type="range" id="set-sens" min="0" max="100"></label>
     <label>Volume<input type="range" id="set-volume" min="0" max="100"></label>
     ${touch ? '' : '<label>Aim (right click)<select id="set-aim"><option value="0">Hold</option><option value="1">Toggle</option></select></label>'}
-    <label>Graphics<select id="set-quality"><option value="0">Low</option><option value="1">Medium</option><option value="2">High</option><option value="3">Ultra</option></select></label>
+    <label>Graphics<select id="set-quality">${touch
+      ? '<option value="0">Performance</option><option value="1">Detailed weapons</option>'
+      : '<option value="0">Low</option><option value="1">Medium</option><option value="2">High</option><option value="3">Ultra</option>'}</select></label>
     <p class="note" id="set-note" hidden>Graphics changes apply after reloading the page.</p>
     <button class="primary" id="pause-resume">Resume</button>
     <button id="pause-leave">Leave match</button></div>`;
@@ -390,8 +397,8 @@ function buildPause() {
   const pick = $('set-quality');
   pick.value = String(clamp(quality, 0, 3));
   pick.addEventListener('change', () => {
-    settings.quality = Number(pick.value);
-    $('set-note').hidden = settings.quality === quality;
+    settings[qualityKey] = Number(pick.value);
+    $('set-note').hidden = settings[qualityKey] === quality;
     saveSettings();
   });
   $('pause-resume').addEventListener('click', resume);
@@ -731,6 +738,7 @@ function updateHud(delta, info, players, local, me, alive) {
     fragLimit: info[6],
     showScores: keys.has('Tab') || (touch?.scoresOn ?? false),
     fps: fpsShown,
+    mobileScale: isTouch ? Math.round(mobileScale * 100) : 0,
     ping: online && core.state() === 4 ? Math.round(core.stat(0)) : -1,
     scores,
     killerName: killer.name,
@@ -763,7 +771,9 @@ function adaptResolution(fps) {
   const step = slowWindows >= 3 ? -0.125 : fastWindows >= 12 ? 0.125 : 0;
   if (!step) return;
   slowWindows = fastWindows = 0;
-  const next = clamp(mobileScale + step, 0.75, 1);
+  // Reserve the last reduction for severe drops. Don't oscillate at a 30 Hz cap.
+  if (step < 0 && mobileScale <= 0.75 && fps >= 25) return;
+  const next = clamp(mobileScale + step, 0.625, 1);
   if (next === mobileScale) return;
   mobileScale = next;
   renderer.setPixelRatio(pixelRatio());
@@ -778,7 +788,7 @@ function frame(now) {
   fpsTime += delta;
   if (fpsTime >= 0.5) {
     fpsShown = Math.round(fpsFrames / fpsTime);
-    if (mobileLow && playing && !paused && !document.hidden) adaptResolution(fpsShown);
+    if (isTouch && playing && !paused && !document.hidden) adaptResolution(fpsShown);
     fpsFrames = 0;
     fpsTime = 0;
   }
@@ -794,7 +804,7 @@ function frame(now) {
   sfx.listen(camera.position, tmp.a, camera.up);
   world.road?.update(renderer, scene, camera, world.floor, now);
   // Static scenery dominates the shadow pass. Refresh moving shadows at 10 Hz on Low.
-  if (quality === 0 && now - lastShadow >= 100) {
+  if (worldQuality === 0 && now - lastShadow >= 100) {
     world.sun.shadow.needsUpdate = true;
     lastShadow = now;
   }
@@ -870,7 +880,8 @@ async function start() {
   loading('Loading map…', 0.1);
   await Promise.all([
     world.load(`level.json${VERSION}`),
-    ...(quality > 0 ? [weapon.load(world.anisotropy), loadSoldier()] : []),
+    ...(quality > 0 ? [weapon.load(world.anisotropy)] : []),
+    ...(worldQuality > 0 ? [loadSoldier()] : []),
   ]);
   loading('Building lighting…', 0.4);
   await nextFrame();

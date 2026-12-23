@@ -164,7 +164,8 @@ export class Hud {
       this._style('rivalc', rivalEl, '--color', this.playerColor(bestSlot));
     }
     this._text('limit', this.el.limit, `FIRST TO ${s.fragLimit}`);
-    this._text('perf', this.el.perf, `${s.fps} FPS${s.ping >= 0 ? `   ${s.ping} MS` : ''}`);
+    const mobile = s.mobileScale ? `   MOB ${s.mobileScale}%` : '';
+    this._text('perf', this.el.perf, `${s.fps} FPS${s.ping >= 0 ? `   ${s.ping} MS` : ''}${mobile}`);
     this._toggle('protect', this.el.protect, 'show', s.alive && s.protect > 0 && !intermission);
 
     this._toggle('dead', this.el.dead, 'show', !s.alive && !intermission);
