@@ -373,8 +373,8 @@ impl Game for Skirmish {
     const TICK_HZ: u32 = TICK_HZ;
     const MAX_ENTITIES: u32 = 32;
     const CONTENT: &'static [u8] = LEVEL.as_bytes();
-    /// 2: protection against sinking into the floor (changed the result of character movement).
-    const RULES: u32 = 3;
+    /// 4: use the controller's ground snap instead of driving into the floor.
+    const RULES: u32 = 4;
 
     fn register(layout: &mut LayoutBuilder) {
         layout.component::<Player>("Player").resource::<Match>("Match");
@@ -484,8 +484,9 @@ impl Game for Skirmish {
                 p.vel[2] += dz / gap * accel;
             }
             if p.grounded != 0 {
-                // Slight downward velocity on the ground: keeps the character stuck to floors and ramps.
-                p.vel[1] = -2.0;
+                // The character controller already snaps to the floor. Pushing
+                // into it each tick can consume the horizontal movement on flat ground.
+                p.vel[1] = 0.0;
                 if buttons & BTN_JUMP as u32 != 0 && p.prev_buttons & BTN_JUMP as u32 == 0 {
                     p.vel[1] = JUMP_SPEED;
                 }
@@ -795,6 +796,24 @@ mod tests {
         // Negative yaw wraps around a full turn.
         let j = Input::new(0.0, 0.0, 0, -0.5, 0.0);
         assert!((j.yaw_radians() - (core::f32::consts::TAU - 0.5)).abs() < 0.001);
+    }
+
+    #[test]
+    fn sprint_stays_at_speed_on_clear_ground() {
+        let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 7, players: 1 });
+        let player = players(&sim)[0];
+        let mut slow = 0;
+        for tick in 0..1820 {
+            let prev = position(&sim, &player);
+            sim.step(&[Input::new(0.0, -1.0, BTN_SPRINT, tick as f32 * 0.055, 0.0)]);
+            let next = position(&sim, &player);
+            let dx = next.x - prev.x;
+            let dz = next.z - prev.z;
+            if tick >= 20 && dx * dx + dz * dz < (6.0 * DT) * (6.0 * DT) {
+                slow += 1;
+            }
+        }
+        assert_eq!(slow, 0);
     }
 
     #[test]

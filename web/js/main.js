@@ -150,6 +150,7 @@ const punch = new THREE.Vector2();
 const punchVelocity = new THREE.Vector2();
 let fov = 78;
 let stepDistance = 0;
+let sprintGrace = 0;
 let wasGrounded = true;
 let fallSpeed = 0;
 const lastEye = new THREE.Vector3(0, 3, 0);
@@ -537,7 +538,7 @@ function play(delta) {
 
   events(info, players, local);
   updateAvatars(delta, info, players, local);
-  updateCamera(delta, info, me, alive, input[2], turned);
+  updateCamera(delta, info, me, alive, input[2], turned, input[1] < 0);
   updateHud(delta, info, players, local, me, alive);
 }
 
@@ -643,7 +644,7 @@ function updateAvatars(delta, info, players, local) {
   }
 }
 
-function updateCamera(delta, info, me, alive, buttons, turned) {
+function updateCamera(delta, info, me, alive, buttons, turned, forward) {
   // Recoil: the simulation's climb is applied to the aim (bullets go where you see), plus a
   // short-lived visual kick on top.
   climb = lerp(climb, info[me + 17], 1 - Math.exp(-delta * 28));
@@ -652,8 +653,13 @@ function updateCamera(delta, info, me, alive, buttons, turned) {
   const speed = info[me + 29];
   const grounded = info[me + 8] > 0;
   const aiming = (buttons & BTN.aim) !== 0;
-  // No sprint pose while the trigger is held (the weapon does not turn aside).
-  const sprinting = (buttons & BTN.sprint) !== 0 && speed > 6 && (buttons & BTN.fire) === 0;
+  // Brief speed dips on ramps or tight turns must not pulse the FOV.
+  // Release and ADS still stop the effect immediately. Firing only lowers the weapon.
+  const wantsSprint = alive && forward && !aiming && (buttons & BTN.sprint) !== 0;
+  if (!wantsSprint) sprintGrace = 0;
+  else if (speed > 6) sprintGrace = 0.16;
+  else sprintGrace = Math.max(0, sprintGrace - delta);
+  const sprinting = sprintGrace > 0;
   if (buttons & BTN.fire) weapon.holdFire();
   const reloadTotal = Math.max(info[me + 15], 1);
   const reload = info[me + 14] <= 0 ? 0 : clamp(1 - info[me + 14] / reloadTotal, 0.001, 1);

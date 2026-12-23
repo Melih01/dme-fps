@@ -9,6 +9,7 @@ export class Touch {
     this.root = root;
     this.move = { x: 0, y: 0 };
     this.sprinting = false;
+    this._runHeld = false;
     this.buttons = 0;
     this.scoresOn = false;
     /// UI scale (see `--ui-scale`): touch coordinates are converted to UI units with it.
@@ -99,15 +100,19 @@ export class Touch {
       let dy = (this._stick.ny - this._stick.y) / (STICK_RADIUS * this.scale);
       const length = Math.hypot(dx, dy);
       if (length > 1) { dx /= length; dy /= length; }
-      // Separate entry and release thresholds tolerate thumb drift while steering.
+      // A full forward push arms sprint for this gesture. Steering sideways
+      // suspends it without requiring another full push when turning forward.
       const reach = Math.min(length, 1);
-      this.sprinting = this.sprinting ? reach > 0.66 && dy < -0.45 : reach >= 0.9 && dy <= -0.72;
+      if (reach <= 0.32 || dy > 0.12) this._runHeld = false;
+      else if (reach >= 0.9 && dy <= -0.5) this._runHeld = true;
+      this.sprinting = this._runHeld && dy < -0.01;
       this.move = this.sprinting ? { x: dx / reach, y: dy / reach } : { x: dx, y: dy };
       this.stickEl.classList.add('on');
       this.stickEl.style.left = `${this._stick.x / this.scale}px`;
       this.stickEl.style.top = `${this._stick.y / this.scale}px`;
       this.stickEl.firstChild.style.transform = `translate(${dx * STICK_RADIUS}px, ${dy * STICK_RADIUS}px)`;
     } else {
+      this._runHeld = false;
       this.sprinting = false;
       this.move = { x: 0, y: 0 };
       this.stickEl.classList.remove('on');
