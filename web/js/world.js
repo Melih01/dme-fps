@@ -106,6 +106,25 @@ float surfNoise(vec2 p) {
   vec2 u = f * f * (3.0 - 2.0 * f);
   return mix(mix(surfHash(i), surfHash(i + vec2(1.0, 0.0)), u.x), mix(surfHash(i + vec2(0.0, 1.0)), surfHash(i + vec2(1.0, 1.0)), u.x), u.y);
 }
+#ifdef SURF_GROUND
+/// Distance to the nearest border of a jittered cell grid: the crack pattern of old paving.
+float surfCrack(vec2 p) {
+  p += 0.34 * vec2(surfNoise(p * 2.3), surfNoise(p * 2.3 + 19.0)) + 0.06 * surfNoise(p * 17.0);
+  vec2 cell = floor(p);
+  vec2 at = fract(p);
+  float nearest = 8.0;
+  float second = 8.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 g = vec2(float(x), float(y));
+      vec2 r = g + vec2(surfHash(cell + g), surfHash(cell + g + 37.0)) - at;
+      float d = dot(r, r);
+      if (d < nearest) { second = nearest; nearest = d; } else second = min(second, d);
+    }
+  }
+  return sqrt(second) - sqrt(nearest);
+}
+#endif
 float surfFbm(vec2 p) {
   float sum = 0.0;
   float amp = 0.5;
@@ -187,24 +206,46 @@ void surface() {
     albedo = mix(albedo, vec3(0.36, 0.32, 0.24), bolt);
     shift += (offset * 22.0) * bolt;
   }
-  if (uWet > 0.0 && top) {
+#ifdef SURF_GROUND
+  if (top) {
     vec3 grit = texture2D(uAsphalt, uv * 0.19).rgb;
-    albedo = grit * (0.45 + n1) * (0.7 + n2 * 0.5);
-    float pool = surfFbm(uv * 0.38 + 3.1) + 0.10 * (n2 - 0.5) - 0.28 * grit.r;
-    shift += vec2(dFdx(grit.r), dFdy(grit.r)) * 0.6;
-    // Depressed patches collect water. Break up their outlines at two scales.
-    pool += 0.085 * (surfNoise(uv * 3.2) + surfNoise(uv * 13.0) - 1.0);
+    // A second, rotated layer hides the repeat of the tile.
+    vec3 broad = texture2D(uAsphalt, mat2(0.8, -0.6, 0.6, 0.8) * uv * 0.057).rgb;
+    vec3 stone = mix(grit, broad, 0.35);
+    albedo = stone * vec3(1.12, 1.0, 0.87) * (0.62 + 0.9 * n1) * (0.78 + n2 * 0.4);
+    // Relief of the aggregate from the same photo, fading before it turns into noise.
+    vec2 texel = vec2(0.0016, 0.0);
+    float near = 1.0 - smoothstep(5.0, 16.0, length(vViewPosition));
+    shift += near * 2.6 * vec2(
+      grit.r - texture2D(uAsphalt, uv * 0.19 + texel.xy).r,
+      grit.r - texture2D(uAsphalt, uv * 0.19 + texel.yx).r);
+    rough = mix(0.9, 0.62, smoothstep(0.02, 0.16, grit.r));
+    // Wide settlement cracks, and fine crazing in the worn patches.
+    float aged = smoothstep(0.40, 0.62, surfFbm(uv * 0.21 + 41.0));
+    float crack = 1.0 - smoothstep(0.001, 0.004 + 0.017 * n2, surfCrack(uv * 0.23 + 5.0));
+    crack = max(crack * smoothstep(0.40, 0.56, n1), 0.6 * aged * (1.0 - smoothstep(0.004, 0.034, surfCrack(uv * 1.35))));
+    albedo *= 1.0 - 0.62 * crack;
+    rough = mix(rough, 0.95, crack);
+    // Oil and tyre stains.
+    float stain = smoothstep(0.56, 0.74, surfFbm(uv * 0.55 + 23.0));
+    albedo *= 1.0 - 0.38 * stain;
+    // Depressed patches collect water; the outline is broad with a slightly ragged rim.
+    float pool = surfFbm(uv * 0.34 + 3.1) + 0.05 * (surfNoise(uv * 2.1) - 0.5) + 0.028 * (surfNoise(uv * 7.0) - 0.5) - 0.12 * grit.r;
     // Worn parallel tyre tracks follow the central freight lane.
     float track = abs(abs(uv.x + 0.18 * sin(uv.y * 0.42)) - 1.06);
     float rubber = (1.0 - smoothstep(0.11, 0.17, track)) * smoothstep(0.3, 0.68, n2);
-    albedo *= 1.0 - 0.44 * rubber;
-    pool += 0.036 * rubber;
-    float puddle = smoothstep(0.48, 0.56, pool) * uWet;
-    float damp = smoothstep(0.38, 0.6, pool) * uWet;
-    albedo *= 1.0 - 0.45 * damp;
-    rough = mix(rough, 0.11, puddle);
-    rough = mix(rough, 0.45, damp * (1.0 - puddle));
-    shift *= 1.0 - puddle;
+    albedo *= 1.0 - 0.34 * rubber;
+    // Small hollows interrupt large reflections. Damp tracks extend beyond standing water.
+    pool = mix(pool, n1, 0.32) + 0.055 * rubber + 0.025 * crack;
+    pool += 0.09 * (n2 - 0.5) + 0.07 * (aged - 0.5) - 0.018;
+    float puddle = smoothstep(0.535, 0.56, pool) * uWet;
+    float damp = smoothstep(0.36, 0.55, pool) * uWet;
+    albedo *= 1.0 - 0.5 * damp;
+    // Standing water: the dark bottom shows through, the reflection does the rest.
+    albedo *= mix(vec3(1.0), vec3(0.52, 0.47, 0.42), puddle);
+    rough = mix(rough, 0.29 + 0.1 * n2, damp * (1.0 - puddle));
+    rough = mix(rough, 0.06, puddle);
+    shift *= 1.0 - 0.97 * puddle;
     float lane = (1.0 - smoothstep(0.06, 0.09, abs(abs(uv.x) - 12.0))) * step(0.35, fract(uv.y / 4.0));
     lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
     lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15,fract(uv.y / 3.5));
@@ -212,6 +253,7 @@ void surface() {
     lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
     albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.66 * (0.4 + n1) * (1.0 - 0.65 * puddle));
   }
+#endif
   // Contact shadow (without screen-space work): on the ground, a pre-drawn soft shadow map at
   // the base of boxes; on vertical surfaces, darkening near the ground.
   float contact = 1.0;
@@ -228,7 +270,7 @@ void surface() {
 // Forward-scattered light in the port haze. Use the view ray so turning
 // away from the sun leaves the opposite side of the yard readable.
 const sunRay = new THREE.Vector3(0.39, 0.265, 1).normalize();
-function addHaze(shader) {
+function addHaze(shader, distant = false) {
   shader.uniforms.uDaylight = { value: sunRay };
   shader.fragmentShader = 'uniform vec3 uDaylight;\n' + shader.fragmentShader.replace(
     '#include <opaque_fragment>', `
@@ -236,6 +278,13 @@ function addHaze(shader) {
       float forwardLight = pow(max(dot(ray, uDaylight), 0.0), 20.0);
       float mist = smoothstep(1.0, 27.0, length(vViewPosition));
       outgoingLight += vec3(0.235, 0.104, 0.038) * forwardLight * mist;
+      ${distant ? `
+      // Port silhouettes fade into the glow behind them, more so low over the water.
+      float depth = length(vViewPosition);
+      float air = (1.0 - exp(-depth * 0.0088)) * mix(1.0, 0.72, smoothstep(0.08, 0.34, ray.y));
+      float towardSun = 0.5 + 0.5 * dot(normalize(ray.xz), normalize(uDaylight.xz));
+      outgoingLight = mix(outgoingLight, mix(vec3(0.30, 0.215, 0.235), vec3(0.43, 0.215, 0.135), towardSun * towardSun), air);
+      ` : ''}
       #include <opaque_fragment>`);
 }
 
@@ -365,6 +414,7 @@ function surfaceMaterial(spec, mirror) {
     uAsphalt: asphaltUniform,
   };
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff });
+  if (spec.wet) material.defines.SURF_GROUND = 1;
   if (spec.emissive) {
     material.emissive = srgb(...spec.emissive);
     material.emissiveIntensity = spec.emissiveIntensity ?? 1;
@@ -383,10 +433,10 @@ function surfaceMaterial(spec, mirror) {
           vec2 limit = min(projected, 1.0 - projected);
           float mask = smoothstep(0.0, 0.055, min(limit.x, limit.y)) * step(0.01, clip.w);
           float fresnel = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);
-          float water = 1.0 - smoothstep(0.11, 0.43, surfRough);
+          float water = 1.0 - smoothstep(0.07, 0.40, surfRough);
           vec2 ripple = texture2D(uAsphalt, vSurfWorldXZ * 0.27).rg - 0.08;
-          vec3 reflected = texture2D(uRoad, projected + ripple * vec2(0.014, 0.048)).rgb;
-          outgoingLight = mix(outgoingLight, reflected, mask * water * (0.14 + 0.59 * fresnel));
+          vec3 reflected = texture2D(uRoad, projected + ripple * vec2(0.008, 0.026)).rgb;
+          outgoingLight = mix(outgoingLight, reflected, mask * water * (0.22 + 0.68 * fresnel));
         }
         #include <opaque_fragment>`);
     }
@@ -400,7 +450,7 @@ function surfaceMaterial(spec, mirror) {
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = surfMetal;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = normalize(normal + surfShift);');
   };
-  material.customProgramCacheKey = () => mirror ? 'depot-road' : 'skirmish-surface';
+  material.customProgramCacheKey = () => mirror ? 'depot-road' : spec.wet ? 'depot-ground' : 'skirmish-surface';
   return material;
 }
 
@@ -551,9 +601,16 @@ export class World {
           const source = asset.scene.getObjectByProperty('isMesh', true);
           const mat = source.material;
           const fitting = name.endsWith('_fittings');
-          if (fitting) mat.onBeforeCompile = addHaze;
+          const distant = ['crane', 'ship'].includes(name);
+          if (fitting) mat.onBeforeCompile = shader => addHaze(shader);
+          if (distant) {
+            // The haze above replaces the exponential fog, which was tuned for the yard itself.
+            mat.fog = false;
+            mat.onBeforeCompile = shader => addHaze(shader, true);
+            mat.customProgramCacheKey = () => 'depot-distant';
+          }
           if (mat.map) mat.map.anisotropy = this.anisotropy;
-          if (!fitting && !['lamp', 'crane'].includes(name)) {
+          if (!fitting && !distant && name !== 'lamp') {
             const face = this.quality >= 2 && level.faces?.[name];
             const image = face && await texture(name + '-face').catch(() => null);
             if (image) image.flipY = false;
@@ -565,7 +622,7 @@ export class World {
           }
           const batch = new THREE.InstancedMesh(source.geometry, mat, items.length);
           batch.name = name;
-          batch.castShadow = !fitting && !['crane', 'lamp', 'ground'].includes(name);
+          batch.castShadow = !fitting && !distant && !['lamp', 'ground'].includes(name);
           batch.receiveShadow = true;
           items.forEach(({ p, q, size, color, box }, i) => {
             batch.setMatrixAt(i, new THREE.Matrix4().compose(
@@ -654,7 +711,7 @@ export class World {
     this.scene.add(dome);
     this.sky = dome;
     // captureReflections builds the environment once the panorama and meshes are ready.
-    this.scene.fog = new THREE.FogExp2(srgb(0.94, 0.72, 0.51), 0.011);
+    this.scene.fog = new THREE.FogExp2(srgb(0.92, 0.73, 0.58), 0.009);
   }
 
   _buildLights() {
@@ -675,7 +732,7 @@ export class World {
     fill.position.copy(new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(THREE.MathUtils.degToRad(-38), THREE.MathUtils.degToRad(-52), 0, 'YXZ'))).multiplyScalar(-50);
     this.scene.add(fill);
     this.fill = fill;
-    this.hemisphere = new THREE.HemisphereLight(srgb(0.45, 0.55, 0.85), srgb(0.64, 0.47, 0.34), 1.18);
+    this.hemisphere = new THREE.HemisphereLight(srgb(0.70, 0.66, 0.70), srgb(0.62, 0.48, 0.36), 1.12);
     this.scene.add(this.hemisphere);
   }
 

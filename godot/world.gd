@@ -97,11 +97,19 @@ func build(level_quality: int) -> void:
 				mat.emission_texture = mat.albedo_texture
 				mat.emission = Color(1.0, 0.8, 0.6)
 				mat.emission_energy_multiplier = 4.0
-			if fitting or key in ["lamp", "crane", "ground"]:
+			if fitting or key in ["lamp", "crane", "ship", "ground"]:
 				batch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			batch.multimesh = multi
-			if fitting or key in ["lamp", "crane"]:
+			if fitting or key == "lamp":
 				batch.material_override = mat
+			elif key in ["crane", "ship"]:
+				var distant := ShaderMaterial.new()
+				distant.shader = preload("res://depot_distant.gdshader")
+				distant.set_shader_parameter("paint", mat.albedo_texture)
+				distant.set_shader_parameter("packed_rm", mat.roughness_texture)
+				distant.set_shader_parameter("relief", mat.normal_texture)
+				distant.set_shader_parameter("to_sun", sun.basis.z)
+				batch.material_override = distant
 			else:
 				var detail := ShaderMaterial.new()
 				detail.shader = preload("res://depot_prop.gdshader")
@@ -218,7 +226,7 @@ func _build_environment() -> void:
 		environment.ssr_fade_out = 2.0
 		environment.ssr_depth_tolerance = 0.3
 		environment.volumetric_fog_enabled = true
-		environment.volumetric_fog_density = 0.0035
+		environment.volumetric_fog_density = 0.0028
 		environment.volumetric_fog_albedo = Color(0.95, 0.85, 0.78)
 		environment.volumetric_fog_anisotropy = 0.45
 		environment.volumetric_fog_length = 70.0
@@ -253,11 +261,11 @@ func _build_environment() -> void:
 	sun.directional_shadow_max_distance = 70.0
 	sun.directional_shadow_blend_splits = true
 	add_child(sun)
-	# Fill light: cool, shadowless light from opposite the sun; keeps shaded surfaces and
+	# Fill light: near-neutral, shadowless light from opposite the sun; keeps shaded surfaces and
 	# players readable.
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-38.0, -52.0, 0.0)
-	fill.light_color = Color(0.5, 0.65, 1.0)
+	fill.light_color = Color(0.78, 0.78, 0.86)
 	fill.light_energy = 0.68
 	fill.light_specular = 0.2
 	fill.shadow_enabled = false

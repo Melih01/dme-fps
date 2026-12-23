@@ -111,6 +111,8 @@ func _ready() -> void:
 	camera.look_at(Vector3(0, 1.5, 0))
 	camera.make_current()
 	weapon = SkirmishWeaponView.new()
+	weapon.detailed = quality > 0
+	SkirmishAvatar.detailed = quality > 0
 	camera.add_child(weapon)
 	weapon.visible = false
 	_layer = CanvasLayer.new()
@@ -796,7 +798,7 @@ func _update_camera(delta: float, info: PackedFloat32Array, me: int, alive: bool
 		camera.position = _last_eye
 		camera.rotation = Vector3(pitch + _climb + _punch.y * 0.012, yaw + _punch.x * 0.008, _punch.x * 0.006)
 		weapon.visible = true
-		weapon.update(delta, camera.fov, int(info[me + 11]), aiming, speed, grounded, sprinting, reload, look)
+		weapon.update(delta, camera.fov, int(info[me + 11]), aiming, speed, grounded, sprinting, reload, look, info[me + 12] == 0)
 		# Footsteps and landing.
 		if grounded:
 			_step_distance += speed * delta

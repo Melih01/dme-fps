@@ -47,6 +47,9 @@ git clone https://github.com/Melih01/dme-fps && cd dme-fps
 scripts/run-local.sh --bots 1
 ```
 
+On Windows, double-click `Skirmish.cmd` instead: it runs the same script with one bot and opens the
+browser when the client is ready.
+
 Open <http://127.0.0.1:8080>, pick a name and press **Quick match**. The bot joins you after a few
 seconds. For a real match, open a second browser window (or a private window: each one is a
 separate guest account) and queue in both. `--lan` lets phones and other computers on your network

@@ -1,10 +1,11 @@
-// First-person weapon view: a rifle and pistol built from beveled boxes and cylinders; recoil,
-// sway, walk bob, aiming, magazine reload and weapon draw
-// animations. Counterpart of `weapon_view.gd` in the Godot client.
+// First-person weapon view: rifle, pistol and gloved arms from `models/` (built from beveled boxes
+// at low quality or if a model is missing); recoil, sway, walk bob, aiming, magazine reload and
+// weapon draw animations. Counterpart of `weapon_view.gd` in the Godot client.
 //
 // The weapon is drawn in a separate scene with a narrower FOV than the world, on top of it;
 // so it doesn't stretch at wide FOVs and doesn't clip into walls when you stand against one.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { chamferBox, srgb } from './world.js';
 
 const VIEW_FOV = 52;
@@ -14,6 +15,10 @@ const HIP = [new THREE.Vector3(0.108, -0.112, -0.48), new THREE.Vector3(0.095, -
 const HIP_TURN = [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.02, 0.12, -0.08)];
 const AIM = [new THREE.Vector3(0, -0.0795, -0.3), new THREE.Vector3(0, -0.0625, -0.5)];
 const MAGAZINE_REST = [new THREE.Vector3(0, -0.05, -0.04), new THREE.Vector3(0, -0.06, 0.045)];
+/// The same, for the detailed models: their sights sit higher and the rifle is longer.
+const MODEL_HIP = [new THREE.Vector3(0.135, -0.177, -0.414), new THREE.Vector3(0.098, -0.104, -0.405)];
+const MODEL_TURN = [new THREE.Vector3(0.025, 0.1, -0.055), new THREE.Vector3(0.02, 0.16, -0.08)];
+const MODEL_AIM = [new THREE.Vector3(0, -0.1325, -0.2), new THREE.Vector3(0, -0.0625, -0.46)];
 const rad = THREE.MathUtils.degToRad;
 const smoothstep = THREE.MathUtils.smoothstep;
 const lerp = THREE.MathUtils.lerp;
@@ -70,8 +75,68 @@ export class WeaponView {
     this._muzzles = [];
     this._flashes = [];
     this._bolts = [];
+    this._hands = [];
+    this._pose = new Float32Array(19);
     this._guns = [this._buildRifle(), this._buildPistol()];
     this._guns[1].visible = false;
+    this._hip = HIP;
+    this._aim = AIM;
+  }
+
+  /// Replaces the box-built weapons with the detailed models. On failure the boxes stay.
+  async load(anisotropy = 4) {
+    try {
+      const loader = new GLTFLoader();
+      const [rifle, pistol, arms, motion] = await Promise.all([
+        ...['rifle', 'pistol', 'arms'].map(
+          (name) => loader.loadAsync(new URL(`../models/${name}.glb`, import.meta.url).href)),
+        fetch(new URL('../models/reload.json', import.meta.url)).then(r => r.json()),
+      ]);
+      const hands = ['rifle', 'pistol'].map(name => ({
+        left: arms.scene.getObjectByName(name + 'L'),
+        right: arms.scene.getObjectByName(name + 'R'),
+      }));
+      if (hands.some(({left, right}) => !left?.morphTargetInfluences || !right?.morphTargetInfluences)) {
+        throw new Error('Missing glove poses');
+      }
+      for (const asset of [rifle, pistol, arms]) {
+        asset.scene.updateMatrixWorld(true);
+        asset.scene.traverse((node) => {
+          if (!node.isMesh) return;
+          node.frustumCulled = false;
+          if (node.material.map) node.material.map.anisotropy = anisotropy;
+          if (node.material.normalMap) node.material.normalMap.anisotropy = anisotropy;
+          if (node.material.roughnessMap) node.material.roughnessMap.anisotropy = anisotropy;
+        });
+      }
+      [rifle, pistol].forEach((asset, index) => {
+        const gun = this._guns[index];
+        const bolt = this._bolts[index];
+        const magazine = this._magazines[index];
+        const keep = new Set([bolt, magazine, this._muzzles[index], this._flashes[index]]);
+        for (const child of [...gun.children]) if (!keep.has(child)) gun.remove(child);
+        bolt.clear();
+        magazine.clear();
+        const part = (name) => asset.scene.getObjectByName(name);
+        gun.add(part('body'));
+        const loose = part('magazine');
+        loose.position.sub(MAGAZINE_REST[index]);
+        magazine.add(loose);
+        if (part('slide')) bolt.add(part('slide'));
+        gun.add(hands[index].right, hands[index].left);
+      });
+      this._mesh(this._guns[0], new THREE.SphereGeometry(0.0011, 8, 6), this._emissive(1.0, 0.12, 0.06, 8), [0, 0.1325, -0.087]);
+      for (const [index, y, z] of [[0, 0.064, -0.463], [1, 0.043, -0.144]]) {
+        this._muzzles[index].position.set(0, y, z);
+        this._flashes[index].position.set(0, y, z - 0.02);
+      }
+      this._hip = MODEL_HIP;
+      this._aim = MODEL_AIM;
+      this._hands = hands;
+      this._motion = motion;
+    } catch (error) {
+      console.warn('Using procedural weapons', error);
+    }
   }
 
   _material(name) {
@@ -313,7 +378,7 @@ export class WeaponView {
 
   /// `camera`: scene camera; `speed`: horizontal speed; `reload`: 0..1 reload progress (0 =
   /// not reloading); `look`: look movement this frame (radians).
-  update(delta, camera, weapon, aiming, speed, grounded, sprinting, reload, look) {
+  update(delta, camera, weapon, aiming, speed, grounded, sprinting, reload, look, empty = false) {
     this.weapon = weapon;
     this.rig.visible = this.visible;
     this.rig.position.copy(camera.position);
@@ -361,11 +426,11 @@ export class WeaponView {
     const wantSprint = sprinting && grounded && this.aim < 0.2 && reload <= 0 && this._fireHold <= 0 ? 1 : 0;
     this._sprint = lerp(this._sprint, wantSprint, 1 - Math.exp(-delta * (wantSprint ? 9 : 22)));
     const sprint = this._sprint;
-    gun.position.copy(HIP[this._shown]).lerp(AIM[this._shown], this.aim);
+    gun.position.copy(this._hip[this._shown]).lerp(this._aim[this._shown], this.aim);
     gun.position.x += Math.cos(this._bobPhase) * 0.006 * bobScale + this._sway.x * 0.2;
     gun.position.y += -Math.abs(Math.sin(this._bobPhase)) * 0.007 * bobScale + this._sway.y * 0.2 - this._land * 0.025 - this._lowered * 0.2;
     gun.position.z += this._recoil.z * 0.02 + sprint * 0.03;
-    const turn = HIP_TURN[this._shown];
+    const turn = (this._hip === MODEL_HIP ? MODEL_TURN : HIP_TURN)[this._shown];
     const hip = 1 - this.aim;
     let rx = this._recoil.y * 0.03 + this._sway.y * 0.5 - this._lowered * 0.9 + turn.x * hip;
     let ry = this._recoil.x * 0.012 + this._sway.x * 0.6 + turn.y * hip;
@@ -376,7 +441,27 @@ export class WeaponView {
     // Magazine swap: the weapon tilts and lowers; the magazine drops and a new one is inserted.
     const magazine = this._magazines[this._shown];
     const rest = MAGAZINE_REST[this._shown];
-    if (reload > 0) {
+    if (this._motion) {
+      // Sample the same clip as Godot. Seeking also resets every channel on interruption.
+      const frames = this._motion[this._shown];
+      const time = (weapon === this._shown ? reload : 0) * (frames.length - 1);
+      const i = Math.min(Math.floor(time), frames.length - 2);
+      const pose = this._pose;
+      for (let k = 0; k < pose.length; k++) pose[k] = lerp(frames[i][k], frames[i + 1][k], time - i);
+      gun.position.x += pose[0]; gun.position.y += pose[1]; gun.position.z += pose[2];
+      rx += pose[3]; ry += pose[4]; rz += pose[5];
+      magazine.position.fromArray(pose, 6).add(rest);
+      magazine.rotation.set(pose[9], pose[10], pose[11], 'YXZ');
+      const { left, right } = this._hands[this._shown];
+      // Both use the same rigid transform during contact. Hand vertices are in gun space.
+      left.quaternion.copy(magazine.quaternion);
+      left.position.copy(rest).applyQuaternion(left.quaternion).negate().add(magazine.position);
+      left.position.x += pose[12]; left.position.y += pose[13]; left.position.z += pose[14];
+      left.morphTargetInfluences[0] = pose[15];
+      left.morphTargetInfluences[1] = pose[16];
+      right.morphTargetInfluences[0] = pose[17];
+      if (this._shown === 1 && empty && reload > 0) this._bolts[1].position.z = pose[18] * 0.031;
+    } else if (reload > 0) {
       const t = reload;
       const tilt = smoothstep(t, 0, 0.14) * (1 - smoothstep(t, 0.84, 1));
       rx += 0.3 * tilt; ry += 0.12 * tilt; rz += -0.55 * tilt;

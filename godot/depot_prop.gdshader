@@ -15,10 +15,13 @@ varying vec3 detail;
 
 void vertex() {
 	local = VERTEX;
-	vec3 p = VERTEX * vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
+	vec3 size = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
+	vec3 p = VERTEX * size;
 	vec3 face = abs(NORMAL);
 	vec2 patch_uv = face.y > max(face.x, face.z) ? p.xz : (face.x > face.z ? p.zy : p.xy);
 	detail = vec3(patch_uv, (MODEL_MATRIX * vec4(VERTEX, 1.0)).y);
+	// A MultiMesh multiplies normals by the instance matrix as is; undo that for stretched boxes.
+	NORMAL = normalize(NORMAL / (size * size));
 }
 
 void fragment() {

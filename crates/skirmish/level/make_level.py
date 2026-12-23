@@ -278,6 +278,9 @@ for sign in (-1, 1):
     for x, z, height, yaw in [(-27, 53, 26, 16), (5, 67, 28, 172), (35, 73, 23, 32), (58, -6, 24, 92)]:
         prop("crane", (sign * x, height / 2, sign * z), (height, height, height * 0.38),
              quat((0, 1, 0), yaw + (180 if sign < 0 else 0)), "877765")
+    # Cargo ship at the quay (art/depot/build_ship.py), seen over the stern between two cranes.
+    prop("ship", (sign * -35, 24, sign * 110), (95, 26.6, 18.6),
+         quat((0, 1, 0), 172 + (180 if sign < 0 else 0)))
     for j in range(8):
         prop("container", (sign * (j * 6.2 - 22), 7.6 + (j % 3) * 0.55, sign * 34),
              (6, 2.6, 2.4), color=list(paint.values())[j % 4])

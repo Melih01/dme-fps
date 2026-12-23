@@ -38,10 +38,10 @@ func _ready() -> void:
 		_tracer_state.append(null)
 
 	for i in 16:
-		_sparks.append(_particles(Color(3.0, 1.9, 0.7), 14, 0.35, 7.0, 0.035, 14.0, false))
+		_sparks.append(_particles(Color(3.0, 1.9, 0.7), 14, 0.35, 7.0, 0.06, 14.0, false))
 		_dust.append(_particles(Color(0.42, 0.39, 0.35, 0.3), 6, 0.8, 1.5, 0.2, 0.6, true))
 	for i in 8:
-		_blood.append(_particles(Color(2.2, 0.35, 0.2), 16, 0.4, 4.5, 0.045, 10.0, false))
+		_blood.append(_particles(Color(2.2, 0.35, 0.2), 16, 0.4, 4.5, 0.075, 10.0, false))
 	for i in 6:
 		var light := OmniLight3D.new()
 		light.light_color = Color(1.0, 0.7, 0.35)
@@ -103,18 +103,20 @@ func _particles(color: Color, amount: int, lifetime: float, speed: float, size: 
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
 	material.vertex_color_use_as_albedo = true
+	# Without this, billboards ignore the particle size and every spark is a 1 m square.
+	material.billboard_keep_scale = true
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(1, 1, 1, 1))
+	gradient.set_color(1, Color(1, 1, 1, 0))
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	texture.width = 32
+	texture.height = 32
+	material.albedo_texture = texture
 	if soft:
-		var gradient := Gradient.new()
-		gradient.set_color(0, Color(1, 1, 1, 1))
-		gradient.set_color(1, Color(1, 1, 1, 0))
-		var texture := GradientTexture2D.new()
-		texture.gradient = gradient
-		texture.fill = GradientTexture2D.FILL_RADIAL
-		texture.fill_from = Vector2(0.5, 0.5)
-		texture.fill_to = Vector2(1.0, 0.5)
-		texture.width = 32
-		texture.height = 32
-		material.albedo_texture = texture
 		var growth := Curve.new()
 		growth.add_point(Vector2(0, 0.4))
 		growth.add_point(Vector2(1, 1.6))

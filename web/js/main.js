@@ -17,7 +17,7 @@ import { Core, HEADER, STRIDE, TICK_HZ } from './core.js';
 import { Net } from './net.js';
 import { World } from './world.js';
 import { WeaponView } from './weapon.js';
-import { Avatar } from './avatar.js';
+import { Avatar, loadSoldier } from './avatar.js';
 import { Effects } from './effects.js';
 import { Audio } from './audio.js';
 import { Hud } from './hud.js';
@@ -97,7 +97,7 @@ if (quality >= 1) {
         vec3 c = texture2D(tDiffuse, vUv).rgb;
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
         c = mix(vec3(l), c, 1.14);
-        c *= mix(vec3(0.93, 0.98, 1.08), vec3(1.06, 1.0, 0.93), smoothstep(0.0, 1.1, l));
+        c *= mix(vec3(0.98, 0.99, 1.02), vec3(1.05, 1.0, 0.94), smoothstep(0.0, 1.1, l));
         vec2 d = vUv - 0.5;
         c *= 1.0 - dot(d, d) * 0.5;
         gl_FragColor = vec4(max(c, 0.0), 1.0);
@@ -691,7 +691,7 @@ function updateCamera(delta, info, me, alive, buttons, turned) {
   }
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
-  weapon.update(delta, camera, weaponId, aiming, speed, grounded, sprinting, reload, turned);
+  weapon.update(delta, camera, weaponId, aiming, speed, grounded, sprinting, reload, turned, info[me + 12] === 0);
   // Sunlight on the weapon: can the eye see the sun (checked a few times per second).
   shadeTimer -= delta;
   if (shadeTimer <= 0) {
@@ -845,7 +845,10 @@ async function start() {
   resize();
   // No frames are drawn until ready: the loading screen covers everything.
   loading('Loading map…', 0.1);
-  await world.load(`level.json${VERSION}`);
+  await Promise.all([
+    world.load(`level.json${VERSION}`),
+    ...(quality > 0 ? [weapon.load(world.anisotropy), loadSoldier()] : []),
+  ]);
   loading('Building lighting…', 0.4);
   await nextFrame();
   weapon.scene.environment = world.captureReflections(renderer);
