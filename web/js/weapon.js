@@ -84,12 +84,15 @@ export class WeaponView {
   }
 
   /// Replaces the box-built weapons with the detailed models. On failure the boxes stay.
-  async load(anisotropy = 4) {
+  async load(anisotropy = 4, mobile = false) {
     try {
       const loader = new GLTFLoader();
+      const model = name => {
+        const source = suffix => loader.loadAsync(new URL(`../models/${name}${suffix}.glb`, import.meta.url).href);
+        return mobile ? source('-mobile').catch(() => source('')) : source('');
+      };
       const [rifle, pistol, arms, motion] = await Promise.all([
-        ...['rifle', 'pistol', 'arms'].map(
-          (name) => loader.loadAsync(new URL(`../models/${name}.glb`, import.meta.url).href)),
+        ...['rifle', 'pistol', 'arms'].map(model),
         fetch(new URL('../models/reload.json', import.meta.url)).then(r => r.json()),
       ]);
       const hands = ['rifle', 'pistol'].map(name => ({

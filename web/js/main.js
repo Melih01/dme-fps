@@ -892,7 +892,8 @@ async function start() {
   loading('Loading map…', 0.1);
   await Promise.all([
     world.load(`level.json${VERSION}`),
-    ...(quality > 0 ? [weapon.load(world.anisotropy)] : []),
+    ...(isTouch ? [world.loadProbe()] : []),
+    ...(quality > 0 ? [weapon.load(world.anisotropy, isTouch)] : []),
     ...(worldQuality > 0 ? [loadSoldier()] : []),
   ]);
   loading('Building lighting…', 0.4);

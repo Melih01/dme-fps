@@ -909,17 +909,65 @@ export class World {
 
   /// Captures a cube map of the scene once and uses it for ambient light and reflections: wet
   /// ground and metals reflect not just the sky but also containers, walls and lamps.
-  captureReflections(renderer) {
+  captureProbe(renderer) {
     const target = new THREE.WebGLCubeRenderTarget(this.quality === 0 ? 128 : 256, { type: THREE.HalfFloatType });
     const probe = new THREE.CubeCamera(0.1, 500, target);
     probe.position.set(0, 3.2, 11);
     probe.update(renderer, this.scene);
     const pmrem = new THREE.PMREMGenerator(renderer);
-    this.environment = pmrem.fromCubemap(target.texture).texture;
-    this.scene.environment = this.environment;
-    this.scene.environmentIntensity = 0.39;
+    const filtered = pmrem.fromCubemap(target.texture);
     pmrem.dispose();
     target.dispose();
+    return filtered;
+  }
+
+  async loadProbe() {
+    if (!globalThis.DecompressionStream) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const url = new URL('../models/depot-probe.bin', import.meta.url);
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) throw new Error(response.statusText);
+      const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+      const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+      // art/depot/bake_probe.cjs stores log RGB, face first, including the base level.
+      const sizes = [256, 128, 64, 32, 16, 8];
+      if (bytes.length !== sizes.reduce((n, s) => n + s * s * 18, 0)) throw new Error('Invalid probe size');
+      const lut = Uint16Array.from({length: 256}, (_, i) => THREE.DataUtils.toHalfFloat((2 ** (i / 25.5) - 1) / 32));
+      let p = 0;
+      const faces = Array.from({length: 6}, () => ({
+        width: 256, height: 256,
+        mipmaps: sizes.map(size => {
+          const data = new Uint16Array(size * size * 4);
+          for (let j = 0; j < data.length; j += 4) {
+            data[j] = lut[bytes[p++]];
+            data[j + 1] = lut[bytes[p++]];
+            data[j + 2] = lut[bytes[p++]];
+            data[j + 3] = 0x3c00;
+          }
+          return {data, width: size, height: size};
+        }),
+      }));
+      const probe = new THREE.CompressedCubeTexture(faces, THREE.RGBAFormat, THREE.HalfFloatType);
+      probe.colorSpace = THREE.LinearSRGBColorSpace;
+      probe.isPMREMTexture = true;
+      probe.minFilter = THREE.LinearMipmapLinearFilter;
+      probe.magFilter = THREE.LinearFilter;
+      probe.generateMipmaps = false;
+      probe.needsUpdate = true;
+      this.bakedProbe = probe;
+    } catch (err) {
+      console.warn('Using local reflection capture', err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  captureReflections(renderer) {
+    this.environment = this.bakedProbe ?? this.captureProbe(renderer).texture;
+    this.scene.environment = this.environment;
+    this.scene.environmentIntensity = 0.39;
     return this.environment;
   }
 
