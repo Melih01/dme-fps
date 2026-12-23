@@ -51,7 +51,10 @@ const saveSettings = () => { try { localStorage.setItem('skirmish.settings', JSO
 
 const statusEl = $('status');
 const canvas = $('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: quality === 0 && !isTouch, powerPreference: 'high-performance' });
+// Mobile draws both the yard and weapon straight to the canvas. Use its native
+// MSAA buffer for both passes, leaving the battery-saving Low profile unchanged.
+const antialias = isTouch ? quality > 0 : quality === 0;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: 'high-performance' });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.AgXToneMapping;

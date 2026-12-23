@@ -141,6 +141,22 @@ float surfRough;
 float surfMetal;
 vec3 surfShift;   // normal offset in view space
 
+// MSAA only smooths silhouettes. Filter painted lines over one pixel's footprint,
+// retaining fractional coverage when a distant stripe becomes thinner than a pixel.
+float paintLine(float distanceToCenter, float halfWidth, float footprint) {
+  float width = max(0.025, footprint);
+  vec2 limits = clamp((vec2(-halfWidth, halfWidth) - distanceToCenter) / width, -0.5, 0.5);
+  return limits.y - limits.x;
+}
+
+float paintDash(float phase, float gap, float footprint) {
+  float width = min(1.0, footprint);
+  float center = 0.5 + gap * 0.5;
+  float coverage = paintLine(fract(phase) - center, 0.5 * (1.0 - gap), width);
+  coverage += paintLine(fract(phase) + 1.0 - center, 0.5 * (1.0 - gap), width);
+  return mix(coverage, 1.0 - gap, smoothstep(0.25, 0.95, width));
+}
+
 void surface() {
   vec2 uv = vSurfUv;
   vec2 seed = vSurfSeed;
@@ -191,7 +207,8 @@ void surface() {
     metal *= 1.0 - seam;
   }
   if (uStripes > 0.0) {
-    float band = step(0.5, fract((uv.x + uv.y) * 1.3));
+    float phase = (uv.x + uv.y) * 1.3;
+    float band = paintDash(phase, 0.5, fwidth(phase));
     albedo = mix(albedo, mix(vec3(0.9, 0.62, 0.08), vec3(0.03), band) * (0.55 + 0.4 * n2), uStripes * smoothstep(0.22, 0.62, n2));
   }
   // Edge wear: paint thins on bevels, the lighter base shows through and the surface gets shinier.
@@ -271,10 +288,11 @@ void surface() {
     rough = mix(rough, 0.06, puddle);
     shift *= 1.0 - 0.97 * puddle;
 #endif
-    float lane = (1.0 - smoothstep(0.06, 0.09, abs(abs(uv.x) - 12.0))) * step(0.35, fract(uv.y / 4.0));
-    lane += 1.0 - smoothstep(0.06, 0.09, abs(abs(uv.y) - 18.5));
-    lane += (1.0 - smoothstep(0.045, 0.07, abs(abs(uv.x) - 2.3))) * step(0.15,fract(uv.y / 3.5));
-    lane += (1.0 - smoothstep(0.046, 0.075, abs(uv.x))) * step(0.34, fract(uv.y / 2.8));
+    vec2 pixel = fwidth(uv);
+    float lane = paintLine(abs(uv.x) - 12.0, 0.075, pixel.x) * paintDash(uv.y / 4.0, 0.35, pixel.y / 4.0);
+    lane += paintLine(abs(uv.y) - 18.5, 0.075, pixel.y);
+    lane += paintLine(abs(uv.x) - 2.3, 0.0575, pixel.x) * paintDash(uv.y / 3.5, 0.15, pixel.y / 3.5);
+    lane += paintLine(uv.x, 0.0605, pixel.x) * paintDash(uv.y / 2.8, 0.34, pixel.y / 2.8);
     lane *= smoothstep(0.015, 0.09, grit.r + 0.1 * (n2 - 0.5));
     albedo = mix(albedo, vec3(0.86, 0.49, 0.095), clamp(lane, 0.0, 1.0) * 0.66 * (0.4 + n1) * (1.0 - 0.65 * puddle));
   }
