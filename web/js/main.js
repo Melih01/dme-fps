@@ -62,8 +62,8 @@ const pixelRatio = () => Math.min(window.devicePixelRatio, isTouch ? mobileScale
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(78, 1, 0.05, 600);
 camera.rotation.order = 'YXZ';
-const world = new World(scene, renderer, worldQuality, isTouch);
-if (isTouch) world.sun.shadow.mapSize.set(512, 512);
+const world = new World(scene, renderer, worldQuality, isTouch, isTouch && quality > 0);
+if (isTouch && !world.port) world.sun.shadow.mapSize.set(512, 512);
 const weapon = new WeaponView(world);
 const fx = new Effects(scene);
 const sfx = new Audio();
@@ -765,6 +765,7 @@ let lastLog = 0;
 let lastShadow = 0;
 let slowWindows = 0;
 let fastWindows = 0;
+let scaleCeiling = world.port ? Math.min(1.25, Math.max(1, window.devicePixelRatio)) : 1;
 
 // Change the 3D buffer only after sustained pressure. HUD and touch coordinates stay in CSS pixels.
 function adaptResolution(fps) {
@@ -775,7 +776,9 @@ function adaptResolution(fps) {
   slowWindows = fastWindows = 0;
   // Reserve the last reduction for severe drops. Don't oscillate at a 30 Hz cap.
   if (step < 0 && mobileScale <= 0.75 && fps >= 25) return;
-  const next = clamp(mobileScale + step, 0.625, 1);
+  // Stop retrying an oversampled resolution if the device couldn't sustain it.
+  if (step < 0 && mobileScale > 1) scaleCeiling = Math.max(1, mobileScale + step);
+  const next = clamp(mobileScale + step, 0.625, scaleCeiling);
   if (next === mobileScale) return;
   mobileScale = next;
   renderer.setPixelRatio(pixelRatio());

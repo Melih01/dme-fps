@@ -25,7 +25,6 @@ async function bake() {
       renderer.toneMapping = T.AgXToneMapping;
       renderer.toneMappingExposure = 1.15;
       const world = new World(new T.Scene(), renderer, 0, true);
-      world.sun.shadow.mapSize.set(512, 512);
       await world.load('/level.json');
       const target = world.captureProbe(renderer);
       const env = target.texture;

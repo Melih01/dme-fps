@@ -225,9 +225,12 @@ void surface() {
 #ifdef SURF_FAST
     vec3 grit = grain;
     float n1 = clamp(texture2D(uAsphalt, uv * 0.043).r * 5.0, 0.0, 1.0);
-    float puddle = smoothstep(0.46, 0.82, n1 - 0.09 * n2);
-    albedo = grit * vec3(1.1, 1.0, 0.9) * (1.0 - 0.65 * puddle);
-    rough = mix(0.76, 0.22, puddle);
+    // Use a coarse mip for broad wet patches so individual stones don't sparkle.
+    float pool = textureLod(uAsphalt, uv * 0.043, 5.0).r * 5.0 - 0.025 * n2;
+    float puddle = smoothstep(0.49, 0.59, pool);
+    float damp = smoothstep(0.31, 0.58, pool);
+    albedo = grit * vec3(1.1, 1.0, 0.9) * (1.0 - 0.42 * damp - 0.32 * puddle);
+    rough = mix(mix(0.79, 0.34, damp), 0.085, puddle);
 #else
     vec3 grit = texture2D(uAsphalt, uv * 0.19).rgb;
     // A second, rotated layer hides the repeat of the tile.
@@ -596,7 +599,7 @@ function mobilePanel(mesh, box, face) {
       // Keep the bevel inside the photograph instead of sampling its white border.
       const cap = Math.abs(ny) > 0.9;
       const u = 0.5 + 0.47 * (cap ? point.x / box.h[0] : horizontal / box.h[side ? 2 : 0]);
-      const v = 0.5 + (cap ? 0.32 * point.z / box.h[2] : -0.47 * point.y / box.h[1]);
+      const v = 0.5 + (cap ? (face.axis === 'top' ? 0.47 : 0.32) * point.z / box.h[2] : -0.47 * point.y / box.h[1]);
       for (let k = 0; k < 2; k++) {
         const top = THREE.MathUtils.lerp(face.top[k], face.top[k + 2], u);
         const bottom = THREE.MathUtils.lerp(face.bottom[k], face.bottom[k + 2], u);
@@ -620,8 +623,9 @@ function mobilePanel(mesh, box, face) {
 
 export class World {
   /// `quality`: 0 low (phone), 1 medium, 2 high.
-  constructor(scene, renderer, quality, mobile = false) {
+  constructor(scene, renderer, quality, mobile = false, port = mobile) {
     this.mobile = mobile;
+    this.port = port;
     this.scene = scene;
     this.quality = quality;
     this.road = quality >= 2 ? new RoadReflection() : null;
@@ -629,7 +633,7 @@ export class World {
     this.materials = {};
     this.raycaster = new THREE.Raycaster();
     this.sunDirection = sunRay.clone().negate();
-    this.anisotropy = Math.min(quality === 0 ? 1 : 4, renderer.capabilities.getMaxAnisotropy());
+    this.anisotropy = Math.min(port ? 2 : quality === 0 ? 1 : 4, renderer.capabilities.getMaxAnisotropy());
     this._buildSky();
     this._buildLights();
   }
@@ -652,6 +656,10 @@ export class World {
       return map;
     };
     const groups = this.quality > 0 ? { ...level.props } : {};
+    if (this.port) {
+      groups.crane = level.props.crane;
+      groups.ship = level.props.ship;
+    }
     if (this.quality >= 2) {
       for (const key of level.fittings ?? []) {
         groups[key + '_fittings'] = groups[key].filter(item => item.box >= 0);
@@ -660,7 +668,8 @@ export class World {
     const panels = new Map();
     const batches = new Map();
     await Promise.all([
-      ...(this.mobile ? ['crate', 'container', 'barrier'] : []).map(async name => {
+      ...(this.port ? ['crate', 'container', 'barrier', 'wall', 'deck', 'ramp'] :
+        this.mobile ? ['crate', 'container', 'barrier'] : []).map(async name => {
         try {
           const map = await texture(name + '-face');
           map.flipY = false;
@@ -674,7 +683,8 @@ export class World {
       ...Object.entries(groups).map(async ([name, items]) => {
         try {
           const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-          const asset = await new GLTFLoader().loadAsync(new URL('../models/' + name + '.glb', import.meta.url).href);
+          const suffix = this.port ? '-mobile.glb' : '.glb';
+          const asset = await new GLTFLoader().loadAsync(new URL('../models/' + name + suffix, import.meta.url).href);
           const source = asset.scene.getObjectByProperty('isMesh', true);
           const mat = source.material;
           const fitting = name.endsWith('_fittings');
@@ -700,7 +710,7 @@ export class World {
           const batch = new THREE.InstancedMesh(source.geometry, mat, items.length);
           batch.name = name;
           batch.castShadow = !fitting && !distant && !['lamp', 'ground'].includes(name);
-          batch.receiveShadow = true;
+          batch.receiveShadow = !this.port || !distant;
           items.forEach(({ p, q, size, color, box }, i) => {
             batch.setMatrixAt(i, new THREE.Matrix4().compose(
               new THREE.Vector3(...p), new THREE.Quaternion(...q), new THREE.Vector3(...size)));
@@ -710,11 +720,32 @@ export class World {
             }
           });
           this.scene.add(batch);
+          if (this.port && name === 'crane') {
+            // The thin hoist line disappears during simplification. Reconnect hook and boom.
+            const cables = items.map((_, i) => {
+              const matrix = new THREE.Matrix4();
+              batch.getMatrixAt(i, matrix);
+              return new THREE.BoxGeometry(.004, .28, .009).translate(-.46, .323, 0).applyMatrix4(matrix);
+            });
+            this.scene.add(new THREE.Mesh(mergeGeometries(cables), new THREE.MeshBasicMaterial({color: 0x544443})));
+          }
         } catch (error) {
           console.warn('Using procedural ' + name, error);
         }
       }),
     ]);
+    // Project the weathered concrete once per six-metre section, not across a whole wall.
+    if (panels.has('wall')) {
+      const sections = level.props.wall.map(({p, q, size}) => {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size));
+        mesh.position.fromArray(p);
+        mesh.quaternion.fromArray(q);
+        mesh.updateMatrix();
+        return mobilePanel(mesh, {m: 'wall', h: size.map(s => s / 2)}, level.faces.wall);
+      });
+      batches.set(panels.get('wall'), sections);
+    }
+    const hardware = [];
     for (const [index, b] of level.boxes.entries()) {
       const mesh = new THREE.Mesh(chamferBox(b.h[0] * 2, b.h[1] * 2, b.h[2] * 2, BEVELS[b.m] ?? 0.03), this.material(b.m));
       mesh.position.set(b.p[0], b.p[1], b.p[2]);
@@ -724,7 +755,7 @@ export class World {
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       // Keep the original boxes as inexpensive ray targets for impact effects.
-      mesh.visible = !detailed.has(index);
+      mesh.visible = !detailed.has(index) && !(b.m === 'wall' && panels.has('wall'));
       if (this.mobile && mesh.visible) {
         const name = b.m.startsWith('container_') ? 'container' : b.m;
         const map = panels.get(name);
@@ -732,6 +763,17 @@ export class World {
           const key = map ?? asphaltUniform.value;
           if (!batches.has(key)) batches.set(key, []);
           batches.get(key).push(mobilePanel(mesh, b, map && level.faces[name]));
+          if (this.port && name === 'container') {
+            const [x, y, z] = b.h;
+            const bar = (size, p) => hardware.push(new THREE.BoxGeometry(...size).translate(...p).applyMatrix4(mesh.matrix));
+            for (const end of [-1, 1]) {
+              for (const sign of [-1, 1]) {
+                bar([.11, y * 2, .11], [end * (x - .045), 0, sign * (z - .045)]);
+                bar([2 * x, .09, .06], [0, end * (y - .05), sign * (z - .02)]);
+                bar([.05, y * 1.9, .046], [end * (x + .025), 0, sign * .29]);
+              }
+            }
+          }
           // Keep the individual transforms for bullet raycasts.
           mesh.visible = false;
         }
@@ -749,9 +791,28 @@ export class World {
       this.scene.add(mesh);
       if (b.solid) this.solids.push(mesh);
     }
+    if (hardware.length) {
+      const trim = new THREE.Mesh(mergeGeometries(hardware), new THREE.MeshLambertMaterial({color: 0x554940}));
+      trim.receiveShadow = true;
+      this.scene.add(trim);
+    }
     for (const [map, parts] of batches) {
       const material = new THREE.MeshLambertMaterial({ map, vertexColors: true });
       material.onBeforeCompile = shader => addHaze(shader);
+      if (map === panels.get('deck') || map === panels.get('ramp')) {
+        material.onBeforeCompile = shader => {
+          addHaze(shader);
+          shader.uniforms.uGrain = asphaltUniform;
+          shader.vertexShader = 'varying vec2 plateUV;\n' + shader.vertexShader.replace(
+            '#include <begin_vertex>', '#include <begin_vertex>\nplateUV = position.xz;');
+          shader.fragmentShader = 'varying vec2 plateUV; uniform sampler2D uGrain;\n' + shader.fragmentShader.replace(
+            '#include <map_fragment>', `#include <map_fragment>
+              float grit = texture2D(uGrain, plateUV * 0.43).r;
+              vec2 edge = abs(fract(plateUV * vec2(.5, .75)) - .5);
+              float joint = smoothstep(.48, .498, max(edge.x, edge.y));
+              diffuseColor.rgb *= (.56 + min(1.0, grit * 3.8)) * (1.0 - .48 * joint);`);
+        };
+      }
       const batch = new THREE.Mesh(mergeGeometries(parts), material);
       batch.castShadow = batch.receiveShadow = true;
       this.scene.add(batch);
@@ -927,6 +988,7 @@ export class World {
     const timer = setTimeout(() => controller.abort(), 6000);
     try {
       const url = new URL('../models/depot-probe.bin', import.meta.url);
+      url.search = new URL(import.meta.url).search;
       const response = await fetch(url, { signal: controller.signal });
       if (!response.ok) throw new Error(response.statusText);
       const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
