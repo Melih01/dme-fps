@@ -146,15 +146,25 @@ export class Grenades {
     Object.assign(this, {scene, world, fx, touch, sfx});
     this.guide = new THREE.Group();
     const paint = new THREE.MeshBasicMaterial({toneMapped:false, transparent:true, depthWrite:false, depthTest:false, fog:false});
-    this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(1,8,5), paint, 110);
-    this.dots.frustumCulled = false;
+    // A connected ribbon avoids the one-pixel WebGL line limit on phones.
+    this.points = Array.from({length: 110}, () => new V());
+    const ribbon = new THREE.BufferGeometry();
+    const indices = [];
+    for (let i = 0; i < this.points.length - 1; i++) {
+      const a = i * 2;
+      indices.push(a, a+1, a+2, a+2, a+1, a+3);
+    }
+    ribbon.setIndex(indices);
+    ribbon.setAttribute('position', new THREE.BufferAttribute(new Float32Array(this.points.length * 6), 3));
+    this.line = new THREE.Mesh(ribbon, paint);
+    this.line.frustumCulled = false;
     this.marker = new THREE.Mesh(new THREE.RingGeometry(.29,.34,40),paint);
     this.marker.rotation.x = -Math.PI/2;
-    this.dots.renderOrder = this.marker.renderOrder = 100;
+    this.line.renderOrder = this.marker.renderOrder = 100;
     paint.side = THREE.DoubleSide;
     this.target = new THREE.Mesh(new THREE.RingGeometry(.73,1,4),paint);
     this.target.renderOrder = 100;
-    this.guide.add(this.dots, this.marker, this.target);
+    this.guide.add(this.line, this.marker, this.target);
     scene.add(this.guide);
     this.cancel();
     this.items = [];
@@ -187,33 +197,47 @@ export class Grenades {
     }
   }
 
-  preview(core, camera, yaw, pitch, delta) {
-    this.guide.visible = !!this.held;
-    if (!this.held || (this.refresh -= delta) > 0) return;
-    this.refresh = 1 / 30;
-    const path = core.throwPath(this.held === 128, yaw, pitch);
-    if (!path.length) { this.guide.visible = false; return; }
-    this.dots.material.color.setHex(this.held === 128 ? 0x91edff : 0xffb543);
-    const m = new THREE.Matrix4(), p = new V();
-    // The simulation starts at the eye, so the arc would project to a vertical
-    // line. Lead in from the throwing hand and converge before the first bounce.
-    const hand = new V(.22,-.14,0).applyQuaternion(camera.quaternion);
-    let lead = Math.min(12, path.length / 3 - 1);
-    for (let i=1; i<lead; i++) {
-      const j = i*3;
-      if (Math.hypot(path[j]-path[j-3],path[j+1]-path[j-2],path[j+2]-path[j-1]) < .13) lead = i;
+  preview(core, camera, weapon, yaw, pitch, delta) {
+    const points = this.points;
+    this.guide.visible = false;
+    if (!this.held || !weapon.throwOrigin(camera, points[0])) return;
+    if ((this.refresh -= delta) <= 0 || yaw !== this.lastYaw || pitch !== this.lastPitch) {
+      this.refresh = 1 / 30;
+      this.lastYaw = yaw;
+      this.lastPitch = pitch;
+      // The WASM buffer is transient. Keep a copy between physics previews.
+      this.path = core.throwPath(this.held === 128, yaw, pitch).slice();
     }
-    let count = 0;
-    for (let i = 0; i < path.length; i += 3) {
-      p.fromArray(path, i);
-      const distance = camera.position.distanceTo(p);
-      if (distance < .7) continue;
-      if (i < lead*3) p.addScaledVector(hand, (1-i/(lead*3)) ** 2);
-      const size = Math.max(.008, distance * .008);
-      this.dots.setMatrixAt(count++, m.makeScale(size,size,size).setPosition(p));
+    const path = this.path;
+    if (!path.length) return;
+    this.guide.visible = true;
+    this.line.material.color.setHex(this.held === 128 ? 0x91edff : 0xffb543);
+    const last = Math.min(points.length - 1, path.length / 3);
+    let lead = Math.min(16, last);
+    for (let i = 1; i <= last; i++) {
+      points[i].fromArray(path, (i - 1) * 3);
+      if (i > 1 && i < lead && points[i].distanceTo(points[i-1]) < .13) lead = i;
     }
-    this.dots.count = count;
-    this.dots.instanceMatrix.needsUpdate = true;
+    // Fade out the hand offset before the first contact, keeping the endpoint fixed.
+    const offset = new V().subVectors(points[0], camera.position);
+    for (let i = 1; i < lead; i++) points[i].addScaledVector(offset, (1-i/lead) ** 2);
+    const positions = this.line.geometry.attributes.position;
+    const tangent = new V(), eye = new V(), side = new V(), prev = new V(1,0,0);
+    for (let i = 0; i <= last; i++) {
+      const point = points[i];
+      tangent.subVectors(points[Math.min(i+1,last)], points[Math.max(i-1,0)]);
+      eye.subVectors(point, camera.position);
+      side.crossVectors(tangent, eye);
+      if (side.lengthSq() < 1e-12) side.copy(prev);
+      if (side.dot(prev) < 0) side.negate();
+      prev.copy(side.normalize());
+      side.multiplyScalar(.0055 * eye.length() / camera.projectionMatrix.elements[5]);
+      positions.setXYZ(i*2, point.x-side.x, point.y-side.y, point.z-side.z);
+      positions.setXYZ(i*2+1, point.x+side.x, point.y+side.y, point.z+side.z);
+    }
+    positions.needsUpdate = true;
+    this.line.geometry.setDrawRange(0,last*6);
+    const p = points[last];
     this.marker.position.copy(p);
     this.marker.position.y += .035;
     const size = Math.max(.06, camera.position.distanceTo(p)*.031);

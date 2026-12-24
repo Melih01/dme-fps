@@ -561,7 +561,7 @@ function play(delta) {
   updateHud(delta, info, players, local, me, alive);
   weapon.showThrow(grenades.held || grenades.queued, delta, alive && !paused);
   // The WASM preview can grow memory. Read it after consuming this frame's views.
-  grenades.preview(core, camera, yaw, pitch, delta);
+  grenades.preview(core, camera, weapon, yaw, pitch, delta);
 }
 
 /// Derives events from counter increments: shots, hits, damage, deaths.

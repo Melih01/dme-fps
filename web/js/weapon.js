@@ -430,6 +430,19 @@ export class WeaponView {
     if (time !== undefined) this._release = time < .39 ? time + delta : undefined;
   }
 
+  // Reproject the cap from the narrower weapon FOV at the same view depth.
+  throwOrigin(camera, out) {
+    const model = this._canisters?.find(canister => canister.visible);
+    if (!this._throwRig?.visible || !model) return false;
+    model.localToWorld(out.set(0, .15, 0));
+    this.camera.worldToLocal(out);
+    const scale = this.camera.projectionMatrix.elements[5] / camera.projectionMatrix.elements[5];
+    out.x *= scale;
+    out.y *= scale;
+    camera.localToWorld(out);
+    return true;
+  }
+
   land(strength) {
     this._land = THREE.MathUtils.clamp(strength, 0, 1);
   }
