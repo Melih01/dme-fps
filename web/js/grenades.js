@@ -666,10 +666,29 @@ function volume(mobile, shadows, lamps, flashCount) {
         // boundary with the same moving parcels as the internal folds, so
         // the shadow probes see the notches as the tips turn outwards.
         float crown = smoothstep(.18,.66,q.y)*smoothstep(.25,.85,age);
+        float columns = crown*smoothstep(.73,1.38,age);
+        // Adjacent rising rolls pull cooler air down between them. Tie
+        // the troughs to their moving centres across the full column so
+        // the next layer cannot fill every gap in the silhouette.
+        float trough = 0.;
+        if (columns>0.) {
+          vec2 column = q.xz+.056*eddy.xz;
+          float nearest = 1.;
+          for (int j=0;j<4;j++) {
+            vec2 dx = column-heads[j].xz;
+            nearest = min(nearest,dot(dx,dx)+.395*(.4-heads[j].y));
+          }
+          trough = columns*smoothstep(.0,.24,nearest);
+          deformed.y = mix(deformed.y,q.y+.12*eddy.y,.55*columns);
+          deformed.y += .39*trough-.115*columns;
+        }
         float notch = smoothstep(-.13,.14,.68-a1.a+.48*eddy.x-.28*eddy.z);
-        deformed.y += crown*(.36*notch-.078+.27*(.68-f));
+        deformed.y += crown*(.17*notch-.035+.13*(.68-f));
         deformed.xz += crown*(a1.xz-.5)*.23;
         float edge = plume(deformed) + (.68-cloud)*(.94-.38*low+.17*crest+.35*lip);
+        // Keep each rising cap attached to its column. Fine curls
+        // can peel from the outside while its stem stays continuous.
+        edge = mix(edge,min(edge,.40+.52*trough+.26*notch),.86*columns);
         vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(.94,1.55,.96);
         // Clear the low sheet while cohesive lobes linger overhead.
         // As inflow dies the low sheet breaks first. Keep entrained
@@ -687,7 +706,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         }
         // During discharge, faster filaments reach the outer envelope
         // while ambient air cuts between them. Keep the core continuous.
-        float rim = r+.14*crown*notch;
+        float rim = r+.113*crown*notch+.415*trough-.049*columns;
         if (growth.w>0.) {
           float seam = smoothstep(-.14,.16,.68-a0.a+.54*(.68-a1.a)+.32*eddy.z);
           rim += growth.w*smoothstep(-.38,.16,q.y)*(.24*seam);

@@ -409,8 +409,7 @@ function mutualShadow(mobile) {
   }
   // Against black, measure the advancing silhouette's deviation from
   // its 21-pixel moving average. Catch a smooth dome or a ragged cutoff.
-  let roughness=0;
-  for (const tick of [19,25,31,37,43]) {
+  function silhouette(tick) {
     info[base+5]=tick;
     grenades.update(info,0,1/TICK_HZ);
     renderer.render(scene,camera);
@@ -422,6 +421,11 @@ function mutualShadow(mobile) {
       while (y<140 && pixels[4*(120*y+x)]<45) y++;
       profile.push(y);
     }
+    return profile;
+  }
+  let roughness=0;
+  for (const tick of [19,25,31,37,43]) {
+    const profile=silhouette(tick);
     for (let x=10;x<110;x++) {
       let avg=0;
       for (let k=x-10;k<=x+10;k++) avg+=profile[k]/21;
@@ -429,6 +433,17 @@ function mutualShadow(mobile) {
     }
   }
   if (roughness<.71 || roughness>2.5) throw Error(JSON.stringify({mobile,roughness}));
+  // Once the plume fills, measure the height difference between
+  // neighbouring rolls over several phases, averaging out fine wisps.
+  const relief=[];
+  for (const tick of [85,103,121,139,157,175,193,211,229]) {
+    const profile=silhouette(tick);
+    const heights=[];
+    for (let x=0;x<120;x+=10) heights.push(profile.slice(x,x+10).reduce((a,b)=>a+b,0)/10);
+    relief.push(Math.max(...heights)-Math.min(...heights));
+  }
+  relief.sort((a,b)=>a-b);
+  if (relief[4]<14 || relief[4]>30) throw Error(JSON.stringify({mobile,relief}));
   // Hold lamp energy fixed and reverse only the incoming direction.
   // The exposed folds on the corresponding shoulder should brighten.
   const {map,directions}=grenades.lamps;
