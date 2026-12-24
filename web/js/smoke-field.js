@@ -1,5 +1,5 @@
 // Local smoke grid. Only built on ignition, never per frame. R holds the
-// distance travelled around cover, G holds sunlight reaching the cell.
+// distance travelled around cover, G sunlight, B sky access and A lamp glow.
 const N = 33, H = 16, ROW = N * N, COUNT = ROW * N;
 const CELL = .32;
 export const GRID = N;
@@ -9,10 +9,73 @@ const solid = new Uint8Array(COUNT);
 const queue = new Uint16Array(COUNT);
 const distance = new Uint8Array(COUNT);
 
-export function smokeField(center, obstacles, sun, data) {
+// Project the static level onto the XY plane along the sun
+// rays. Keeping the sunward intersection per texel includes distant walls
+// without tracing from every voxel of every grenade.
+export function sunVisibility(obstacles, sun) {
+  // The fixed port sun points toward positive Z. Only the slope is needed.
+  const sx=sun.x/sun.z, sy=sun.y/sun.z;
+  const scale=8;
+  const planes=[];
+  let left=Infinity, right=-Infinity, bottom=Infinity, top=-Infinity;
+  for (const {p,h,q,m} of obstacles) {
+    if (m==='ground') continue;
+    const [a,b,c,w]=q;
+    const axes = [
+      [1-2*(b*b+c*c),2*(a*b+c*w),2*(a*c-b*w)],
+      [2*(a*b-c*w),1-2*(a*a+c*c),2*(b*c+a*w)],
+      [2*(a*c+b*w),2*(b*c-a*w),1-2*(a*a+b*b)],
+    ];
+    const u=(p[0]-sx*p[2])*scale, v=(p[1]-sy*p[2])*scale;
+    let rx=0, ry=0;
+    for (const [i,[x,y,z]] of axes.entries()) {
+      rx+=Math.abs(x-sx*z)*h[i]*scale;
+      ry+=Math.abs(y-sy*z)*h[i]*scale;
+    }
+    const x0=Math.floor(u-rx), x1=Math.ceil(u+rx), y0=Math.floor(v-ry), y1=Math.ceil(v+ry);
+    left=Math.min(left,x0); right=Math.max(right,x1);
+    bottom=Math.min(bottom,y0); top=Math.max(top,y1);
+    planes.push({u,v,x0,x1,y0,y1,axes,p,h});
+  }
+  if (!planes.length) return () => 255;
+  const width=right-left+1;
+  const depth=new Float32Array(width*(top-bottom+1)).fill(-Infinity);
+  for (const {u,v,x0,x1,y0,y1,axes,p,h} of planes) {
+    for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++) {
+      let near=-Infinity, far=Infinity;
+      for (let i=0;i<3;i++) {
+        const axis=axes[i];
+        const d=axis[0]*sx+axis[1]*sy+axis[2];
+        const o=((u-x)*axis[0]+(v-y)*axis[1])/scale;
+        if (Math.abs(d)<1e-6) {
+          if (Math.abs(o)>h[i]) { far=-Infinity; break; }
+          continue;
+        }
+        const extent=h[i]/Math.abs(d);
+        near=Math.max(near,o/d-extent);
+        far=Math.min(far,o/d+extent);
+        if (near>far) break;
+      }
+      const index=x-left+(y-bottom)*width;
+      if (near<=far) depth[index]=Math.max(depth[index],p[2]+far);
+    }
+  }
+  return (x,y,z) => {
+    const u=Math.round((x-sx*z)*scale), v=Math.round((y-sy*z)*scale);
+    if (u<left || u>right || v<bottom || v>top) return 255;
+    return depth[u-left+(v-bottom)*width]>z+.08 ? 0 : 255;
+  };
+}
+
+export function smokeField(center, obstacles, sunlight, data, lights=[]) {
   solid.fill(0);
   distance.fill(255);
-  data.fill(255);
+  // Unreachable cells have no light. Linear filtering must not create
+  // glowing borders on the floor or on the silhouette of a crate.
+  data.fill(0);
+  for (let i=0;i<COUNT;i++) data[4*i]=255;
+  const nearby=lights.filter(({p}) => (p[0]-center.x)**2+(p[2]-center.z)**2<100);
+  const lampCache=new Int16Array(17**3).fill(-1);
   const ox = center.x - H*CELL, oy = center.y - H*CELL, oz = center.z - H*CELL;
   const low = n => Math.max(0, Math.floor(n / CELL));
   const high = n => Math.min(N-1, Math.ceil(n / CELL));
@@ -56,17 +119,40 @@ export function smokeField(center, obstacles, sun, data) {
     // Penalize detours without giving unobstructed clouds a diamond silhouette.
     const detour = Math.max(0, distance[i]-Math.abs(dx)-Math.abs(dy)-Math.abs(dz));
     const travel = (Math.sqrt(dx*dx+dy*dy+dz*dz)+detour*.8)*CELL;
-    data[2*i] = Math.min(255, Math.round(travel*32));
-    // The map sun points predominantly along +Z.
-    if (travel > 5.9) continue;
-    for (let k=1;z+k<N;k++) {
-      const sx=x+Math.round(k*sun.x/sun.z), sy=y+Math.round(k*sun.y/sun.z);
-      if (sx>=N || sy>=N || sx<0 || sy<0) break;
-      if (solid[sx+sy*N+(z+k)*ROW]) {
-        data[2*i+1]=Math.min(210, k*10);
+    const offset=4*i;
+    data[offset]=Math.min(255,Math.round(travel*32));
+    if (travel>5.9) continue;
+    const wx=ox+x*CELL, wy=oy+y*CELL, wz=oz+z*CELL;
+    data[offset+1]=sunlight(wx,wy,wz);
+    data[offset+2]=255;
+    for (let k=1;y+k<N;k++) {
+      if (solid[i+k*N]) {
+        data[offset+2]=Math.min(255,35+12*k);
         break;
       }
     }
+    // Lamp falloff is low frequency. Reuse visibility for a 2x2x2 block
+    // until the next ignition; keep sun and skylight at full resolution.
+    const key=(x>>1)+17*(y>>1)+289*(z>>1);
+    if (lampCache[key]===-1) {
+      let lamp=0;
+      for (const {p,energy,range} of nearby) {
+        const d2=(p[0]-wx)**2+(p[1]-wy)**2+(p[2]-wz)**2;
+        if (d2>=range*range || d2>49) continue;
+        // Stop light from a lamp above the deck reaching the floor below.
+        const count=Math.ceil(Math.sqrt(d2)/CELL);
+        let visible=true;
+        for (let k=1;k<count;k++) {
+          const t=k/(count*CELL);
+          const ix=x+Math.round((p[0]-wx)*t), iy=y+Math.round((p[1]-wy)*t), iz=z+Math.round((p[2]-wz)*t);
+          if (ix<0 || ix>=N || iy<0 || iy>=N || iz<0 || iz>=N) break;
+          if (solid[ix+iy*N+iz*ROW]) { visible=false; break; }
+        }
+        if (visible) lamp+=energy*(1-d2/(range*range))**2/(1+d2);
+      }
+      lampCache[key]=Math.min(255,255*lamp);
+    }
+    data[offset+3]=lampCache[key];
     for (const step of steps) {
       const j=i+step;
       if (solid[j] || distance[j]!==255) continue;

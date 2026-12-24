@@ -313,6 +313,31 @@ void surface() {
 // Forward-scattered light in the port haze. Use the view ray so turning
 // away from the sun leaves the opposite side of the yard readable.
 const sunRay = new THREE.Vector3(0.39, 0.265, 1).normalize();
+// Project a soft, sun-aligned footprint onto the yard. The radius follows
+// the actual plume, including its collapse when a frag clears the smoke.
+function addSmokeShade(shader, shadows) {
+  shader.uniforms.uSmoke = { value: shadows };
+  shader.fragmentShader = 'uniform vec4 uSmoke[4];\n' + shader.fragmentShader.replace(
+    '#include <opaque_fragment>', `
+      if (uSmoke[0].w>0.) {
+        vec3 positionWS = cameraPosition - vViewPosition * mat3(viewMatrix);
+        float obscured = 0.;
+        for (int i=0; i<4; i++) {
+          vec4 s = uSmoke[i];
+          if (s.w<=0.) break;
+          vec3 v = s.xyz-positionWS;
+          // Closest approach of the sun ray, restricted to the lower plume.
+          float t = clamp(dot(v,uDaylight),0.,s.w*1.42);
+          vec3 d = v-t*uDaylight;
+          d.y *= 1.38;
+          float shade = 1.-smoothstep(.18*s.w*s.w,1.24*s.w*s.w,dot(d,d));
+          obscured = max(obscured, shade*(1.-smoothstep(.55*s.w,1.6*s.w,t)));
+        }
+        outgoingLight *= 1.-obscured*vec3(.48,.43,.36);
+      }
+      #include <opaque_fragment>`);
+}
+
 function addHaze(shader, distant = false) {
   shader.uniforms.uDaylight = { value: sunRay };
   shader.fragmentShader = 'uniform vec3 uDaylight;\n' + shader.fragmentShader.replace(
@@ -333,9 +358,10 @@ function addHaze(shader, distant = false) {
 
 // Break up blurred atlas texels at close range. Sample in metres along the
 // dominant face so the grain stays the same size on a crate and a container.
-function addSurfaceDetail(material, face, image, patch) {
+function addSurfaceDetail(material, face, image, patch, shadows) {
   material.onBeforeCompile = shader => {
     addHaze(shader);
+    if (patch) addSmokeShade(shader,shadows);
     shader.uniforms.uDetail = asphaltUniform;
     if (face) {
       shader.uniforms.uFace = { value: image };
@@ -435,7 +461,7 @@ class RoadReflection {
   }
 }
 
-function surfaceMaterial(spec, mirror, fast) {
+function surfaceMaterial(spec, mirror, fast, shadows) {
   const uniforms = {
     uBase: { value: srgb(...spec.base) },
     uAlt: { value: srgb(...spec.alt) },
@@ -466,6 +492,7 @@ function surfaceMaterial(spec, mirror, fast) {
   material.onBeforeCompile = (shader) => {
     addHaze(shader);
     Object.assign(shader.uniforms, uniforms);
+    if (shadows) addSmokeShade(shader,shadows);
     if (mirror) {
       shader.uniforms.uRoad = { value: mirror.buffer.texture };
       shader.uniforms.uProjection = { value: mirror.matrix };
@@ -651,13 +678,15 @@ export class World {
     this.materials = {};
     this.raycaster = new THREE.Raycaster();
     this.sunDirection = sunRay.clone().negate();
+    this.smokeShadows = Array.from({length:4},()=>new THREE.Vector4(0,0,0,0));
     this.anisotropy = Math.min(port ? 2 : quality === 0 ? 1 : 4, renderer.capabilities.getMaxAnisotropy());
     this._buildSky();
     this._buildLights();
   }
 
   material(name) {
-    if (!this.materials[name]) this.materials[name] = surfaceMaterial(MATERIALS[name], name === 'ground' && this.road, this.quality === 0);
+    if (!this.materials[name]) this.materials[name] = surfaceMaterial(MATERIALS[name], name === 'ground' && this.road,
+      this.quality === 0, name === 'ground' && this.smokeShadows);
     return this.materials[name];
   }
 
@@ -720,7 +749,7 @@ export class World {
             const face = this.quality >= 2 && level.faces?.[name];
             const image = face && await texture(name + '-face').catch(() => null);
             if (image) image.flipY = false;
-            addSurfaceDetail(mat, image && face, image, name === 'ground');
+            addSurfaceDetail(mat, image && face, image, name === 'ground', this.smokeShadows);
           }
           if (name === 'lamp') {
             mat.emissiveMap = mat.map;
@@ -838,6 +867,7 @@ export class World {
     }
     // At low quality only the longest-range lights are on.
     const lights = [...level.lights].sort((a, b) => b.range - a.range).slice(0, this.quality === 0 ? 2 : level.lights.length);
+    this.smokeLights = lights;
     for (const l of lights) {
       const light = new THREE.PointLight(srgb(l.color[0], l.color[1], l.color[2]), l.energy * 2.6, l.range, 1.7);
       light.position.set(l.p[0], l.p[1], l.p[2]);
