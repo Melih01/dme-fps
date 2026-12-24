@@ -18,7 +18,7 @@
 use sim_core::{SessionConfig, Sim};
 use sim_math::{scalar, Quat, Vec3};
 use sim_net::{ClientConfig, ClientState, NetClient, TicketBytes, Transport};
-use skirmish::{Input, Skirmish};
+use skirmish::{practice::Practice, Input, Skirmish};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -128,7 +128,7 @@ impl Smoother {
 
 enum Mode {
     Idle,
-    Offline { sim: Box<Sim<Skirmish>>, accumulator_ms: f64 },
+    Offline { sim: Box<Sim<Skirmish>>, practice: Option<Box<Practice>>, accumulator_ms: f64 },
     Online(Box<NetClient<Skirmish, Pipe>>),
 }
 
@@ -188,13 +188,16 @@ impl Core {
         let scratch = &mut self.scratch;
         match &mut self.mode {
             Mode::Idle => {}
-            Mode::Offline { sim, accumulator_ms } => {
+            Mode::Offline { sim, practice, accumulator_ms } => {
                 *accumulator_ms += delta * 1000.0;
                 // Time accumulated during a long pause (background tab) is not caught up.
                 let mut budget = 8;
                 while *accumulator_ms >= TICK_MS && budget > 0 {
-                    let inputs = vec![input; sim.config().players as usize];
-                    sim.step(&inputs);
+                    if let Some(solo) = practice {
+                        solo.step(sim, input);
+                    } else {
+                        sim.step(&vec![input; sim.config().players as usize]);
+                    }
                     *accumulator_ms -= TICK_MS;
                     budget -= 1;
                     observed.push((sim.tick(), extract(sim)));
@@ -311,6 +314,7 @@ impl Core {
 
     fn info(&mut self) -> usize {
         self.info_out = match &self.mode {
+            Mode::Offline { sim, practice: Some(solo), .. } => solo.info(sim),
             Mode::Offline { sim, .. } => skirmish::view::info(sim),
             Mode::Online(client) => client.session().map(|s| skirmish::view::info(s.sim())).unwrap_or_default(),
             Mode::Idle => Vec::new(),
@@ -383,7 +387,8 @@ pub unsafe extern "C" fn sk_free(ptr: *mut u8, len: usize) {
 pub extern "C" fn sk_start_offline(players: i32, seed: u32) {
     with(|c| {
         let config = SessionConfig { seed: seed as u64, players: players.clamp(1, 8) as u8 };
-        c.mode = Mode::Offline { sim: Box::new(Sim::new(config)), accumulator_ms: 0.0 };
+        let practice = (config.players == 1).then(Box::<Practice>::default);
+        c.mode = Mode::Offline { sim: Box::new(Sim::new(config)), practice, accumulator_ms: 0.0 };
         c.reset_views();
     });
 }

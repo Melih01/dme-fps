@@ -1070,7 +1070,10 @@ export class Grenades {
 
     const base = HEADER + info[0] * STRIDE;
     const mask = info[base + local * 9];
-    const thrown = (this.previousMask ?? 0) & ~mask;
+    // Solo practice has extra projectile records, all owned by the local player.
+    const slots = (info.length - base) / 11;
+    const practice = info[0] === 1 && slots > 1;
+    let thrown = (this.previousMask ?? 0) & ~mask;
     this.previousMask = mask;
     const me = HEADER + local * STRIDE;
     this.available = !info[3] && info[me + 6] === 0 && info[me + 14] === 0;
@@ -1088,10 +1091,9 @@ export class Grenades {
     // Register every detonation before drawing any smoke, regardless of
     // player slot. The item indices still match the simulation's velocity array.
     this.clouds.length = 0;
-    const players = info[0];
-    for (let i = 0; i < players * 2; i++) {
-      const kind = i < players ? 0 : 1;
-      const slot = i - kind*players;
+    for (let i = 0; i < slots * 2; i++) {
+      const kind = i < slots ? 0 : 1;
+      const slot = i - kind*slots;
       const j = slot*2 + kind;
       const at = base + slot * 9 + 1 + kind * 4;
       const phase = info[at];
@@ -1101,7 +1103,7 @@ export class Grenades {
       const first = item.phase <= 0;
       const previous = item.phase;
       item.phase = phase;
-      const own = slot === local;
+      const own = practice || slot === local;
       item.flight = phase + (kind ? 90 : 108);
       body.visible = phase < 0;
       item.own = own;
@@ -1114,8 +1116,13 @@ export class Grenades {
       }
       if (!phase) continue;
       if (phase < 0) {
-        const speed2 = info[base + info[0] * 9 + j];
+        const speed2 = info[base + slots * 9 + j];
         if (previous >= 0) {
+          if (practice) {
+            // Inventory never drops in practice. A new flight acknowledges release.
+            thrown = bits[kind];
+            if (this.queued === thrown) this.queued = 0;
+          }
           if (own) this.sfx.play('throw', -3);
           else this.sfx.playAt('throw',body.position,-6);
           item.lastBounce = -200;

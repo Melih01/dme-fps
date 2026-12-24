@@ -11,6 +11,7 @@
 //! is done with `sim_math::scalar` (libm).
 
 pub mod view;
+pub mod practice;
 mod grenades;
 use grenades::Grenade;
 
