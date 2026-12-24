@@ -48,4 +48,19 @@ const rotated=sunVisibility([box([3.9,3,10],[1,3,.16],rotation)],sun);
 assert.equal(rotated(0,0,0),0);
 assert.equal(rotated(4,0,0),255);
 assert.equal(rotated(4.68,3.18,12),255);
+// Open air has the same front speed on axes and diagonals.
+fill();
+assert.equal(data[at(3,0,4)],data[at(0,0,5)]);
+const directDiagonal=data[at(4,0,8)];
+// A monotone path exists round the right side, but the straight line
+// crosses the box. Counting extra axis steps alone misses this delay.
+fill(box([0,1,.96],[.82,1,.32]));
+assert.ok(data[at(4,0,8)]>directDiagonal);
+assert.equal(data[at(-4,0,8)],data[at(4,0,8)]);
+assert.ok(data[at(0,0,6)]>data[at(2,0,6)]);
+assert.ok(data[at(0,0,6)]>data[at(-2,0,6)]);
+fill(box([0,1,.8],[10,10,.035]));
+assert.equal(data[at(0,0,6)],255);
+fill();
+assert.equal(data[at(4,0,8)],directDiagonal);
 console.log('Smoke field OK');

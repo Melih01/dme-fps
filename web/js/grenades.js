@@ -58,9 +58,9 @@ function noiseVolume() {
 
 // Slice the density field in view space, back to front. The depth test clips
 // each slice against solid cover, including players standing inside the plume.
-function slices(layers) {
+function slices(layers, segments = 1) {
   const geometry = new THREE.InstancedBufferGeometry();
-  const plane = new THREE.PlaneGeometry(2, 2);
+  const plane = new THREE.PlaneGeometry(2, 2, segments, segments);
   geometry.setIndex(plane.index);
   geometry.setAttribute('position', plane.attributes.position);
   geometry.instanceCount = layers;
@@ -73,7 +73,7 @@ function volume(mobile) {
   fill.minFilter = fill.magFilter = THREE.LinearFilter;
   fill.unpackAlignment = 1;
   const layers = mobile ? 10 : 20;
-  const geometry = slices(layers);
+  const geometry = slices(layers, mobile ? 14 : 24);
   const material = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false,
     uniforms: {
@@ -86,25 +86,70 @@ function volume(mobile) {
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       ends: { value: Array.from({length: 4}, () => new V()) },
     },
-    defines: { EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
+    defines: { CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
       varying vec3 local;
       varying float spread;
+      varying vec3 deflection;
+      varying float coverage;
       uniform float age;
+      precision highp sampler3D;
+      uniform sampler3D fillMap;
+      // One-sided derivatives at solids prevent a wall from dragging the
+      // field toward itself. Evaluate on the slice mesh rather than per pixel.
+      float slope(vec3 uv, vec3 stepUV, float here) {
+        float hi = texture(fillMap,uv+stepUV).r;
+        float lo = texture(fillMap,uv-stepUV).r;
+        if (hi>.93) return lo>.93 ? 0. : here-lo;
+        if (lo>.93) return hi-here;
+        return .5*(hi-lo);
+      }
       void main(){
         // The first pressure pulse expands quickly, then loses momentum.
         spread = 1.0 - exp(-5.9 * age);
         float depth = (float(gl_InstanceID) + .5) * 2.0 / LAYERS - 1.0;
-        float width = sqrt(1.-depth*depth);
-        vec3 offset = vec3(position.xy*width, depth) * (4.95 * spread);
-        local = offset * mat3(viewMatrix);
+        // Rotating in place must not move the sampling planes through
+        // stationary smoke. Face the eye from the plume's centre. Inside
+        // the near volume blend back to view slices to avoid grazing rays.
+        vec3 eye = cameraPosition - modelMatrix[3].xyz;
+        float distanceToEye = length(eye);
+        vec3 back = vec3(0.,0.,1.) * mat3(viewMatrix);
+        vec3 axis = eye/max(.001,distanceToEye);
+        float weight = smoothstep(2.9,5.1,distanceToEye)*smoothstep(-.25,.17,dot(back,axis));
+        vec3 n = normalize(mix(back,axis,weight));
+        // Integrate only the part of this slab in front of the eye.
+        // Recenter the last partial sample so crossing a plane changes
+        // optical depth continuously instead of dropping a whole layer.
+        float extent = max(.001,4.95*spread);
+        float nearLimit = (dot(eye,n) + 1.12*(1.-spread)*n.y - .055)/extent;
+        coverage = clamp(.5+.5*LAYERS*(nearLimit-depth),0.,1.);
+        depth -= (1.-coverage)/LAYERS;
+        float width = sqrt(max(0.,1.-depth*depth));
+        vec3 offset = vec3(position.xy*width, depth) * extent;
+        vec3 up = abs(n.y)<.995 ? vec3(0.,1.,0.) : vec3(0.,0.,1.);
+        vec3 right = normalize(cross(up,n));
+        local = right*offset.x + cross(n,right)*offset.y + n*offset.z;
         local.y -= 1.12 * (1.0-spread);
+        vec3 uv = local/EXTENT+.5;
+        float here = texture(fillMap,uv).r;
+        vec3 radial = local + vec3(0.,1.28,0.);
+        float delay = here*(255./32.) - length(radial);
+        deflection = vec3(0.);
+        if (delay>.05 && here<.94 && coverage>0.) {
+          vec3 stepUV = vec3(CELL_UV,0.,0.);
+          vec3 grad = vec3(slope(uv,stepUV.xyz,here),slope(uv,stepUV.yxz,here),
+                           slope(uv,stepUV.yzx,here));
+          vec3 bend = grad/max(.022,length(grad)) - radial/max(.18,length(radial));
+          deflection = bend*smoothstep(.05,.6,delay)*(1.-smoothstep(.74,.94,here));
+        }
         gl_Position = projectionMatrix * (modelViewMatrix[3] + vec4(mat3(viewMatrix)*local, 0.0));
       }`,
     fragmentShader: `
       precision highp sampler3D;
       varying vec3 local;
       varying float spread;
+      varying vec3 deflection;
+      varying float coverage;
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
@@ -126,6 +171,7 @@ function volume(mobile) {
         return edge;
       }
       void main(){
+        if (coverage<=0.) discard;
         vec3 p = (local + vec3(0.,1.12*(1.-spread),0.)) / max(.025,spread);
         // Expand along the ground before the column rolls upward.
         float rise = smoothstep(.015,.56,age);
@@ -170,7 +216,11 @@ function volume(mobile) {
         float clock = .72*pulse + .21*age + .155*max(0.,age-.84);
         // Follow the moving edge of a pressure wave. The displacement
         // decays with its radius so closing holes do not pop back to rest.
-        vec3 parcel = p-push;
+        // Backtrace along the curved path from the shell. The two sides
+        // of a crate feed opposing streams into the sheltered region.
+        float detour = max(0.,travel-length(local+vec3(0.,1.28,0.)));
+        float transit = smoothstep(-.45,1.2,reach-travel);
+        vec3 parcel = p-push - deflection*(.22+.89*transit);
         vec3 axis = parcel.xzy * vec3(.075,.075,.06) + seed;
         vec4 a0 = texture(noiseMap,axis+vec3(.013,.007,-.054)*clock);
         vec3 eddy = a0.rgb-.5;
@@ -190,7 +240,11 @@ function volume(mobile) {
         float edge = plume(deformed,rise) + (.68-cloud)*.94 + fade*(.91-.7*f);
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
         density *= 1.-smoothstep(.89,1.02,r);
-        density *= 1.-smoothstep(reach-.67,reach+.64,travel+(.67-f)*.56);
+        // Momentum is lost at a turn. A second, slower front fills the
+        // sheltered wake after the initial free-air pulse has passed.
+        float lag = smoothstep(.07,1.15,detour);
+        float front = travel + (.67-f)*.56 + lag*1.85*(1.-smoothstep(.14,.73,age));
+        density *= 1.-smoothstep(reach-.67,reach+.64,front);
         if (density < .003) discard;
 
         if (glow.w > 0.) {
@@ -240,7 +294,7 @@ function volume(mobile) {
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.05,.028,.012)*field.g*sky;
         color += flash * vec3(1.,.38,.09);
-        gl_FragColor = vec4(color,1.-exp(-density * 23.0 / LAYERS));
+        gl_FragColor = vec4(color,1.-exp(-density * coverage * 23.0 / LAYERS));
         #include <colorspace_fragment>
       }`,
   });

@@ -7,7 +7,64 @@ export const EXTENT = CELL * N;
 const steps = [-1, 1, -N, N, -ROW, ROW];
 const solid = new Uint8Array(COUNT);
 const queue = new Uint16Array(COUNT);
-const distance = new Uint8Array(COUNT);
+const arrival = new Float32Array(COUNT);
+const queued = new Uint8Array(COUNT);
+
+// Upwind solution of |grad T| = 1 in cell units. Only air on the
+// incoming side of a wave contributes, so a corner cannot be crossed
+// diagonally through a solid texel.
+function crossing(i) {
+  let a=Math.min(arrival[i-1],arrival[i+1]);
+  let b=Math.min(arrival[i-N],arrival[i+N]);
+  let c=Math.min(arrival[i-ROW],arrival[i+ROW]);
+  if (a>b) { const t=a; a=b; b=t; }
+  if (b>c) { const t=b; b=c; c=t; }
+  if (a>b) { const t=a; a=b; b=t; }
+  if (a+1<=b) return a+1;
+  const ab=a-b;
+  const two=(a+b+Math.sqrt(2-ab*ab))*.5;
+  if (two<=c) return two;
+  return (a+b+c+Math.sqrt(Math.max(0,3-ab*ab-(b-c)**2-(c-a)**2)))/3;
+}
+
+// The solver slightly overestimates the cost of moving away from a point
+// source. Tabulate its unobstructed solution once to preserve radial speed.
+const correction = new Float32Array(COUNT);
+const origin = 1+N+ROW;
+arrival.fill(Infinity);
+arrival[origin]=0;
+for (let z=0;z<=H+1;z++) for (let y=0;y<=H+6;y++) for (let x=0;x<=H+1;x++) {
+  if (!x && !y && !z) continue;
+  const j=origin+x+y*N+z*ROW;
+  arrival[j]=crossing(j);
+  correction[j]=arrival[j]-Math.sqrt(x*x+y*y+z*z);
+}
+
+function propagate(source) {
+  arrival.fill(Infinity);
+  queued.fill(0);
+  let head=0, tail=1;
+  queue[0]=source;
+  arrival[source]=0;
+  while (head<tail) {
+    const i=queue[(head++) % COUNT];
+    queued[i]=0;
+    const x=i%N, y=Math.floor(i/N)%N, z=Math.floor(i/ROW);
+    if (!x || !y || !z || x===N-1 || y===N-1 || z===N-1) continue;
+    if (i!==source) {
+      const t=crossing(i);
+      if (t>21 || t>=arrival[i]-.02) continue;
+      arrival[i]=t;
+    }
+    for (let k=0;k<6;k++) {
+      const j=i+steps[k];
+      if (!solid[j] && !queued[j] && arrival[j]>arrival[i]+.02) {
+        queue[(tail++) % COUNT]=j;
+        queued[j]=1;
+      }
+    }
+  }
+}
 
 // Project the static level onto the XY plane along the sun
 // rays. Keeping the sunward intersection per texel includes distant walls
@@ -69,7 +126,7 @@ export function sunVisibility(obstacles, sun) {
 
 export function smokeField(center, obstacles, sunlight, data, lights=[]) {
   solid.fill(0);
-  distance.fill(255);
+
   // Unreachable cells have no light. Linear filtering must not create
   // glowing borders on the floor or on the silhouette of a crate.
   data.fill(0);
@@ -84,7 +141,11 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     const xx = 1-2*(b*b+c*c), xy = 2*(a*b-c*w), xz = 2*(a*c+b*w);
     const yx = 2*(a*b+c*w), yy = 1-2*(a*a+c*c), yz = 2*(b*c-a*w);
     const zx = 2*(a*c-b*w), zy = 2*(b*c+a*w), zz = 1-2*(a*a+b*b);
-    const u = h[0]+.05, v = h[1]+.05, t = h[2]+.05;
+    // Even a thin plate midway between sample points must block a
+    // six-connected crossing. Do not dilate thick cover by a full cell.
+    const u=Math.max(h[0]+.05,CELL*.501);
+    const v=Math.max(h[1]+.05,CELL*.501);
+    const t=Math.max(h[2]+.05,CELL*.501);
     const rx = Math.abs(xx)*u + Math.abs(xy)*v + Math.abs(xz)*t;
     const ry = Math.abs(yx)*u + Math.abs(yy)*v + Math.abs(yz)*t;
     const rz = Math.abs(zx)*u + Math.abs(zy)*v + Math.abs(zz)*t;
@@ -103,22 +164,20 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     }
   }
   // Find air nearest the canister, including when the shell rests against a wall.
-  let head = 0, tail = 0, nearest = Infinity;
+  let source = -1, nearest = Infinity;
   for (let z=-1;z<=1;z++) for (let y=-1;y<=2;y++) for (let x=-1;x<=1;x++) {
     const i = H+x+(H-4+y)*N+(H+z)*ROW;
     const d = x*x+y*y+z*z;
-    if (!solid[i] && d<nearest) { nearest=d; queue[0]=i; tail=1; }
+    if (!solid[i] && d<nearest) { nearest=d; source=i; }
   }
-  if (!tail) return;
-  distance[queue[0]]=0;
-  while (head<tail) {
-    const i = queue[head++];
-    const x = i%N, y = Math.floor(i/N)%N, z = Math.floor(i/ROW);
-    if (!x || !y || !z || x===N-1 || y===N-1 || z===N-1 || distance[i]>28) continue;
-    const dx=x-H, dy=y-H+4, dz=z-H;
-    // Penalize detours without giving unobstructed clouds a diamond silhouette.
-    const detour = Math.max(0, distance[i]-Math.abs(dx)-Math.abs(dy)-Math.abs(dz));
-    const travel = (Math.sqrt(dx*dx+dy*dy+dz*dz)+detour*.8)*CELL;
+  if (source<0) return;
+  propagate(source);
+  const startX=source%N, startY=Math.floor(source/N)%N, startZ=Math.floor(source/ROW);
+  for (let i=0;i<COUNT;i++) {
+    if (arrival[i]===Infinity) continue;
+    const x=i%N, y=Math.floor(i/N)%N, z=Math.floor(i/ROW);
+    const dx=Math.abs(x-startX), dy=Math.abs(y-startY), dz=Math.abs(z-startZ);
+    const travel=(arrival[i]-correction[origin+dx+dy*N+dz*ROW])*CELL;
     const offset=4*i;
     data[offset]=Math.min(255,Math.round(travel*32));
     if (travel>5.9) continue;
@@ -153,11 +212,5 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
       lampCache[key]=Math.min(255,255*lamp);
     }
     data[offset+3]=lampCache[key];
-    for (const step of steps) {
-      const j=i+step;
-      if (solid[j] || distance[j]!==255) continue;
-      distance[j]=distance[i]+1;
-      queue[tail++]=j;
-    }
   }
 }
