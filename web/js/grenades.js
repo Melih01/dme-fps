@@ -99,7 +99,7 @@ function volume(mobile, shadows, lamps) {
       varying vec3 deflection;
       varying float coverage;
       varying vec3 visibility;
-      varying float forwardScatter;
+      varying float sunAngle;
       varying vec2 innerLight;
       varying float sunlight;
       varying vec3 lampLight;
@@ -202,8 +202,7 @@ function volume(mobile, shadows, lamps) {
         vec3 irradiance = texture(lampMap,lampUV).rgb;
         lampLight = irradiance*irradiance;
         vec3 ray = local-eye;
-        float mu = max(0.,dot(ray,sunDir)/max(.001,length(ray)));
-        forwardScatter = mu*mu*mu*mu;
+        sunAngle = dot(ray,sunDir)/max(.001,length(ray));
         visibility = vec3(0.);
         if (glow.w>0.) visibility.x = visibleFrom(glow.xyz,2.3);
         if (waves[0].w>0. && waveTimes.z>0.) visibility.y = visibleFrom(waves[0].xyz,5.8);
@@ -243,7 +242,7 @@ function volume(mobile, shadows, lamps) {
       varying vec3 deflection;
       varying float coverage;
       varying vec3 visibility;
-      varying float forwardScatter;
+      varying float sunAngle;
       varying vec2 innerLight;
       varying float sunlight;
       varying vec3 lampLight;
@@ -261,7 +260,7 @@ function volume(mobile, shadows, lamps) {
       // A low skirt feeds several rolling heads. Their relative heights
       // change as the impulse dies and the central column overtakes them.
       float plume(vec3 q) {
-        vec3 skirt = (q+vec3(0.,.28,0.))*vec3(1.03,1.73,1.07);
+        vec3 skirt = (q+vec3(0.,.28,0.))*vec3(.962,1.56,.98);
         vec3 a = q-heads[0];
         vec3 b = q-heads[1];
         vec3 c = q-heads[2];
@@ -314,7 +313,7 @@ function volume(mobile, shadows, lamps) {
         float pulse = 1.-exp(-5.3*age);
         // Sustained convection after the initial surge. The swirl itself
         // saturates, while smaller folds continue to travel upward.
-        float clock = .72*pulse + .21*age + .305*max(0.,age-.84);
+        float clock = .72*pulse + .21*age + .401*max(0.,age-.84);
         // Follow the moving edge of a pressure wave. The displacement
         // decays with its radius so closing holes do not pop back to rest.
         // Backtrace along the curved path from the shell. The two sides
@@ -329,7 +328,7 @@ function volume(mobile, shadows, lamps) {
         vec3 parcel = p-push-advection;
         vec3 diverted = deflection*(.18+.83*transit);
         vec3 axis = parcel.xzy * vec3(.075,.075,.06) + seed;
-        vec4 a0 = texture(noiseMap,axis+vec3(.013,.007,-.054)*clock);
+        vec4 a0 = texture(noiseMap,axis+vec3(.016,.009,-.066)*clock);
         vec3 eddy = a0.rgb-.5;
         // Follow the tracer head along a finite segment. Use the largest
         // displacement so that overlapping bursts never add light or rims.
@@ -419,11 +418,14 @@ function volume(mobile, shadows, lamps) {
                       + (flow-parcel)*vec3(.21,.30,.21)*roll;
         // Along the floor the low sheet feeds the rising curls. Suppress
         // isolated high-frequency puffs where the sheet thins out.
-        float ground = 1.-smoothstep(-1.16,-.57,local.y);
+        float ground = 1.-smoothstep(-1.12,-.40,local.y);
         // The ground layer diffuses fine detail faster than the rising head.
         float low = 1.-smoothstep(-.46,1.46,local.y);
-        float edge = plume(deformed) + (.68-cloud)*(.94-.38*low);
-        vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(1.03,1.68,1.04);
+        // Keep the lit ridge coherent as the four larger rolls separate.
+        float crest = smoothstep(.12,.57,q.y);
+        deformed.y += crest*((.68-a0.a)*.49+eddy.y*.21);
+        float edge = plume(deformed) + (.68-cloud)*(.94-.38*low+.17*crest);
+        vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(.94,1.55,.96);
         // Clear the low sheet while cohesive lobes linger overhead.
         float erosion = fade*(.34+(.68-cloud)*1.4 + .19*ground + (.68-a1.a)*.47);
         edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.89) + erosion;
@@ -459,9 +461,16 @@ function volume(mobile, shadows, lamps) {
         float transmission = smoothstep(.32,.88,blocker+.69*erosion);
         // Sunlight reaches the inner face exposed by the blast.
         transmission = mix(transmission,1.,min(exposed,1.));
-        float folds = (a1.a-shade)*.38 + (f-.67)*.22 + (a0.a-.67)*.22;
+        float folds = (a1.a-shade)*.38 + (f-.67)*.15 + (a0.a-.67)*.24;
         folds *= 1.-.54*low;
-        float sun = field.g * sunlight * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
+        // Direct light follows the fine folds. Repeated scattering fills
+        // their cavities according to depth below the broad sunward face.
+        float facing = dot(deformed,sunDir)+.33*(a0.a-.68);
+        float broad = smoothstep(-.44,.74,facing+.21*q.y+.15*(a0.a-.67));
+        float lit = field.g * sunlight;
+        float sun = lit * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
+        float frontLit = smoothstep(-.15,.92,-sunAngle);
+        float fill = (.24+.76*broad)*(.64+.36*frontLit);
         // Broad overhead occlusion follows the moving heads, independently
         // of the directional sunlight that grazes their fine detail.
         float roof = plume(deformed+vec3(0.,.37,0.)) + (.68-a0.a)*.52;
@@ -472,12 +481,14 @@ function volume(mobile, shadows, lamps) {
         float bounce = (1.-field.g)*(.4+.6*field.b) * (.64-.33*q.y);
         float pocket = clamp(.41+.59*transmission+folds*.81,.2,1.);
         vec3 color = mix(vec3(.005,.009,.017),vec3(.058,.103,.176),sky)*(.54+.46*pocket)
-                   + vec3(.637,.405,.19)*sun*sun + vec3(.064,.035,.013)*field.a
+                   + vec3(.637,.412,.211)*mix(sun*sun,fill*lit,.32+.32*frontLit)
+                   + vec3(.159,.093,.042)*field.a*sunlight
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
                    + vec3(.05,.028,.012)*field.g*sky;
         // Forward scattering peaks on sunlit, optically thin folds.
-        color += vec3(.37,.25,.14)*forwardScatter*sun*transmission
+        float mu = max(0.,sunAngle);
+        color += vec3(.37,.25,.14)*(mu*mu*mu*mu)*sun*transmission
                * (1.-smoothstep(.08,.79,density));
         // Let fresh shot channels and open edges retain their contrast.
         float diffusion = .81*smoothstep(.22,.92,density)*(1.-min(1.,exposed));
