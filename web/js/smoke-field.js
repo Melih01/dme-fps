@@ -170,6 +170,9 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     const d = x*x+y*y+z*z;
     if (!solid[i] && d<nearest) { nearest=d; source=i; }
   }
+  // Reserve sky code 1 for solid voxels. Unreachable air stays 0 and
+  // reachable sky starts at 47. Flash rays read unfiltered texels.
+  for (let i=0;i<COUNT;i++) if (solid[i]) data[4*i+2]=1;
   if (source<0) return;
   propagate(source);
   const startX=source%N, startY=Math.floor(source/N)%N, startZ=Math.floor(source/ROW);

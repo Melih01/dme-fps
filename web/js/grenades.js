@@ -92,9 +92,31 @@ function volume(mobile) {
       varying float spread;
       varying vec3 deflection;
       varying float coverage;
+      varying vec3 visibility;
+      varying float forwardScatter;
       uniform float age;
       precision highp sampler3D;
       uniform sampler3D fillMap;
+      uniform vec4 waves[2], waveTimes, glow;
+      uniform vec3 sunDir;
+      // Trace only during flashes, once per mesh vertex. Ignore a small
+      // bias at the emitter so an impact on steel can light its near face.
+      float visibleFrom(vec3 emitter, float radius) {
+        vec3 ray = emitter-local;
+        float dist = length(ray);
+        if (dist>radius+.7) return 0.;
+        int steps = int(ceil(dist/.235));
+        vec3 stepGrid = ray / (max(1.,float(steps))*EXTENT*CELL_UV);
+        vec3 cell = (local/EXTENT+.5)/CELL_UV;
+        for (int i=0;i<28;i++) {
+          if (i>=steps) break;
+          if (any(lessThan(cell,vec3(0.))) || any(greaterThanEqual(cell,vec3(1./CELL_UV)))) break;
+          float sky = texelFetch(fillMap,ivec3(cell),0).b;
+          if (sky>0. && sky<.01) return 0.;
+          cell += stepGrid;
+        }
+        return 1.;
+      }
       // One-sided derivatives at solids prevent a wall from dragging the
       // field toward itself. Evaluate on the slice mesh rather than per pixel.
       float slope(vec3 uv, vec3 stepUV, float here) {
@@ -131,6 +153,13 @@ function volume(mobile) {
         local = right*offset.x + cross(n,right)*offset.y + n*offset.z;
         local.y -= 1.12 * (1.0-spread);
         vec3 uv = local/EXTENT+.5;
+        vec3 ray = local-eye;
+        float mu = max(0.,dot(ray,sunDir)/max(.001,length(ray)));
+        forwardScatter = mu*mu*mu*mu;
+        visibility = vec3(0.);
+        if (glow.w>0.) visibility.x = visibleFrom(glow.xyz,2.3);
+        if (waves[0].w>0. && waveTimes.z>0.) visibility.y = visibleFrom(waves[0].xyz,5.8);
+        if (waves[1].w>0. && waveTimes.w>0.) visibility.z = visibleFrom(waves[1].xyz,5.8);
         float here = texture(fillMap,uv).r;
         vec3 radial = local + vec3(0.,1.28,0.);
         float delay = here*(255./32.) - length(radial);
@@ -150,6 +179,8 @@ function volume(mobile) {
       varying float spread;
       varying vec3 deflection;
       varying float coverage;
+      varying vec3 visibility;
+      varying float forwardScatter;
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
@@ -200,7 +231,7 @@ function volume(mobile) {
           ring = max(ring,weight);
           push += (delta*(.23-.38*recovery)+vec3(0.,.14+.68*recovery,0.))*weight;
           exposed = max(exposed,-dot(delta,sunDir)*weight/max(.01,dist));
-          flash += (i==0 ? waveTimes.z : waveTimes.w)*(1.-smoothstep(.6,5.8,dist));
+          flash += (i==0 ? waveTimes.z*visibility.y : waveTimes.w*visibility.z)*(1.-smoothstep(.6,5.8,dist));
         }
         vec4 field = texture(fillMap,local/EXTENT+.5);
         float reach = 5.15*spread;
@@ -213,7 +244,7 @@ function volume(mobile) {
         float pulse = 1.-exp(-5.3*age);
         // Sustained convection after the initial surge. The swirl itself
         // saturates, while smaller folds continue to travel upward.
-        float clock = .72*pulse + .21*age + .155*max(0.,age-.84);
+        float clock = .72*pulse + .21*age + .305*max(0.,age-.84);
         // Follow the moving edge of a pressure wave. The displacement
         // decays with its radius so closing holes do not pop back to rest.
         // Backtrace along the curved path from the shell. The two sides
@@ -225,7 +256,10 @@ function volume(mobile) {
         vec4 a0 = texture(noiseMap,axis+vec3(.013,.007,-.054)*clock);
         vec3 eddy = a0.rgb-.5;
         float radial = max(.01,length(parcel.xz));
-        vec2 v = vec2(radial-2.42,parcel.y-.16) + eddy.xy*.89;
+        // Let the rolling front climb and move outward after ignition.
+        // The same displaced shape drives both extinction and sun shadow.
+        float lift = 1.-exp(-1.55*age);
+        vec2 v = vec2(radial-2.14-.61*lift,parcel.y+.34-.98*lift) + eddy.xy*.89;
         // The warm column rises on the inside and spills down the outside.
         // The backwards rotation maps each point to the parcel that fed it.
         float t = (1.19*pulse + .23*min(clock,2.2) + eddy.z*1.24)/(1.+1.1*dot(v,v));
@@ -236,7 +270,9 @@ function volume(mobile) {
         float f = texture(noiseMap,uv*4.24 + (a1.rgb-.5)*.145 - vec3(0.,.091,0.)*clock).a;
         float cloud = dot(vec3(a0.a,a1.a,f),vec3(.45,.34,.21));
         float fade = smoothstep(11.,14.,age);
-        vec3 deformed = q + eddy*.21 + (a1.rgb-.5)*.105;
+        float roll = .16 + .16*(1.-lift);
+        vec3 deformed = q + eddy*.19 + (a1.rgb-.5)*.175
+                      + (flow-parcel)*vec3(.21,.30,.21)*roll;
         float edge = plume(deformed,rise) + (.68-cloud)*.94 + fade*(.91-.7*f);
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
         density *= 1.-smoothstep(.89,1.02,r);
@@ -250,7 +286,7 @@ function volume(mobile) {
         if (glow.w > 0.) {
           vec3 toLight = local-glow.xyz;
           float d2 = dot(toLight,toLight);
-          flash += glow.w * max(0.,1.-d2*.19)/(.58+d2);
+          flash += visibility.x * glow.w * max(0.,1.-d2*.19)/(.58+d2);
         }
         if (gap<1.25) {
           float breakup = (cloud-.67)*.42 + (f-.67)*.15;
@@ -293,6 +329,9 @@ function volume(mobile) {
                    + vec3(.637,.405,.19)*sun*sun + vec3(.064,.035,.013)*field.a
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.05,.028,.012)*field.g*sky;
+        // Forward scattering peaks on sunlit, optically thin folds.
+        color += vec3(.37,.25,.14)*forwardScatter*sun*transmission
+               * (1.-smoothstep(.08,.79,density));
         color += flash * vec3(1.,.38,.09);
         gl_FragColor = vec4(color,1.-exp(-density * coverage * 23.0 / LAYERS));
         #include <colorspace_fragment>

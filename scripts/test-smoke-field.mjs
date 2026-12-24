@@ -19,6 +19,8 @@ assert.ok(data[at(0,2,0)+1] < 255);
 assert.ok(data[at(0,2,7)] > direct && data[at(0,2,7)] < 255);
 fill(box([0,1,.96],[10,10,.32]));
 assert.equal(data[at(0,2,7)],255);
+assert.equal(data[at(0,2,3)+2],1);
+assert.equal(data[at(0,2,7)+2],0);
 // Smoke can flow below the inclined deck, but not through it.
 fill(box([0,1.36,0],[10,.16,10],[Math.sin(.08),0,0,Math.cos(.08)]));
 assert.ok(data[at(0,1,6)] < 255);
