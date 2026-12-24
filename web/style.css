@@ -85,6 +85,12 @@ button, input, select { font: inherit; color: inherit; }
 .health .bar i { display: block; height: 100%; background: #fff; }
 .health.low .bar i { background: var(--red); }
 .ammo { right: 28px; }
+#hud .utility { position: absolute; bottom: 104px; right: 28px; padding: 6px 12px; background: #15171cbd; border-left: 2px solid #abd1d7; font-size: 15px; }
+#hud .utility.frag { right: 130px; border-color: #fbb84d; }
+#touch .frag, #touch .smoke { width: 76px; height: 76px; bottom: calc(306px + env(safe-area-inset-bottom)); }
+#touch .frag { right: calc(218px + env(safe-area-inset-right)); border-color: #fbb84d; }
+#touch .smoke { right: calc(308px + env(safe-area-inset-right)); border-color: #abd1d7; }
+#touch .spent, #hud .spent { opacity: .32; text-decoration: line-through; }
 .ammo span { position: absolute; left: 76px; top: 36px; font-size: 19px; color: var(--dim); font-weight: 500; }
 .ammo .bullets { position: absolute; left: 128px; top: 38px; width: 108px; height: 12px; background: rgba(255, 255, 255, 0.13); --step: 3.33%; -webkit-mask: repeating-linear-gradient(90deg, #000 0 calc(var(--step) * 0.62), transparent calc(var(--step) * 0.62) var(--step)); mask: repeating-linear-gradient(90deg, #000 0 calc(var(--step) * 0.62), transparent calc(var(--step) * 0.62) var(--step)); }
 .ammo .bullets i { display: block; height: 100%; background: rgba(255, 255, 255, 0.9); }

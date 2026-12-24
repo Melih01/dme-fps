@@ -55,7 +55,7 @@ export class Menu {
           <button class="primary" data-action="lobby">✦ &nbsp;PLAY WITH FRIENDS &nbsp;→</button>
           <button data-action="quick" id="quick-button">▸ &nbsp;Quick match</button>
           <button data-action="solo">◆ &nbsp;Practice alone</button>
-          <p class="hint controls">WASD move · Mouse look · Click fire · Right click aim · Space jump · Shift sprint · R reload · Q swap · Tab scores</p>
+          <p class="hint controls">WASD move · Mouse look · Click fire · Right click aim · Space jump · Shift sprint · R reload · Q swap · G frag · H smoke · Tab scores</p>
         </section>
         <section data-page="lobby">
           <header>

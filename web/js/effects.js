@@ -175,6 +175,13 @@ export class Effects {
     this.flash(at.clone().addScaledVector(normal, 0.15), 3);
   }
 
+  explode(at) {
+    const up = new THREE.Vector3(0, 1, 0);
+    this.flash(at.clone().addScaledVector(up, .35), 95);
+    this._burst(this.sparks, at, up, 86, 13, .78, 17, [6, 2.4, .52], 1, 1.45);
+    this._burst(this.dust, at, up, 38, 4.2, 1.65, 1, [.29,.235,.18], .78, 1.1);
+  }
+
   /// Player hit: a short red-orange spark burst.
   flesh(at, toward) {
     this._burst(this.sparks, at, toward, 14, 4.5, 0.4, 10, [2.2, 0.35, 0.2], 1, 0.6);

@@ -23,9 +23,10 @@ import { Audio } from './audio.js';
 import { Hud } from './hud.js';
 import { Menu } from './menu.js';
 import { Touch } from './touch.js';
+import { Grenades } from './grenades.js';
 
 const EYE = 0.7;
-const BTN = { jump: 1, fire: 2, reload: 4, sprint: 8, aim: 16, swap: 32 };
+const BTN = { jump: 1, fire: 2, reload: 4, sprint: 8, aim: 16, swap: 32, frag: 64, smoke: 128 };
 const PITCH_LIMIT = 1.5;
 const TAU = Math.PI * 2;
 const params = new URLSearchParams(location.search);
@@ -73,6 +74,7 @@ const sfx = new Audio();
 sfx.volume = settings.volume;
 const hud = new Hud($('hud'));
 const touch = isTouch ? new Touch($('touch')) : null;
+const grenades = new Grenades(scene, world, fx, touch);
 document.body.classList.toggle('touch', isTouch);
 
 let composer = null;
@@ -250,7 +252,7 @@ function readInput() {
     const scale = settings.touch * lerp(1, 0.5, weapon.aim);
     look.x += delta.x * scale;
     look.y += delta.y * scale;
-    let buttons = touch.buttons;
+    let buttons = touch.buttons | touch.takeUtility();
     if (touch.sprinting) buttons |= BTN.sprint;
     return [touch.move.x, touch.move.y, buttons];
   }
@@ -261,6 +263,8 @@ function readInput() {
   if (mouseButtons & 1) buttons |= BTN.fire;
   if (settings.aimToggle ? aimLatched : (mouseButtons & 2)) buttons |= BTN.aim;
   if (key('KeyR')) buttons |= BTN.reload;
+  if (key('KeyG')) buttons |= BTN.frag;
+  if (key('KeyH')) buttons |= BTN.smoke;
   if (key('ShiftLeft') || key('ShiftRight')) buttons |= BTN.sprint;
   if (key('KeyQ') || key('Digit1') || key('Digit2')) buttons |= BTN.swap;
   return [key('KeyD') - key('KeyA'), key('KeyS') - key('KeyW'), buttons];
@@ -298,6 +302,7 @@ function autoInput() {
 
 // --- Match flow ---------------------------------------------------------------------------------
 function begin() {
+  grenades.reset();
   playing = true;
   paused = false;
   aimLatched = false;
@@ -327,6 +332,7 @@ function startOffline(players) {
 }
 
 function leaveMatch() {
+  grenades.reset();
   if (online) net.leaveMatch();
   core.stop();
   flushPackets();
@@ -537,6 +543,7 @@ function play(delta) {
   localAlive = alive;
 
   events(info, players, local);
+  if (grenades.update(info, local, delta)) weapon.throwUtility();
   updateAvatars(delta, info, players, local);
   updateCamera(delta, info, me, alive, input[2], turned, input[1] < 0);
   updateHud(delta, info, players, local, me, alive);
@@ -573,6 +580,7 @@ function events(info, players, local) {
         sfx.playAt(pistol ? 'pistol' : 'rifle', start, 2, 0.94 + Math.random() * 0.09);
       }
       fx.tracer(start, end);
+      grenades.cut(slot === local ? lastEye : start, end);
       const dir = end.clone().sub(start).normalize();
       if (kind === 0) {
         const hit = world.raycast(end.clone().addScaledVector(dir, -0.4), end.clone().addScaledVector(dir, 0.4));

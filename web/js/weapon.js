@@ -369,6 +369,12 @@ export class WeaponView {
     this._fireHold = Math.max(this._fireHold, 0.2);
   }
 
+  throwUtility() {
+    this._lowered = 1;
+    this._sprint = 0;
+    this._fireHold = .4;
+  }
+
   land(strength) {
     this._land = THREE.MathUtils.clamp(strength, 0, 1);
   }

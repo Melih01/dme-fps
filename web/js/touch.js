@@ -1,7 +1,7 @@
 // Touch controls: a movement stick on the left (appears where you first touch), drag-to-look and
 // buttons on the right. Dragging a finger while holding the fire button also turns the view.
 // Counterpart of `touch_controls.gd`.
-const BTN = { jump: 1, fire: 2, reload: 4, aim: 16, swap: 32 };
+const BTN = { jump: 1, fire: 2, reload: 4, aim: 16, swap: 32, frag: 64, smoke: 128 };
 const STICK_RADIUS = 80;
 
 export class Touch {
@@ -11,6 +11,7 @@ export class Touch {
     this.sprinting = false;
     this._runHeld = false;
     this.buttons = 0;
+    this._utility = 0;
     this.scoresOn = false;
     /// UI scale (see `--ui-scale`): touch coordinates are converted to UI units with it.
     this.scale = 1;
@@ -28,6 +29,8 @@ export class Touch {
       <button data-b="jump" class="jump">JUMP</button>
       <button data-b="reload" class="reload">RELOAD</button>
       <button data-b="swap" class="swap">SWAP</button>
+      <button data-b="frag" class="frag">FRAG</button>
+      <button data-b="smoke" class="smoke">SMOKE</button>
       <button data-b="pause" class="pause">II</button>
       <button data-b="scores" class="scores-toggle"></button>`;
     this.stickEl = root.querySelector('.stick');
@@ -44,7 +47,14 @@ export class Touch {
     return look;
   }
 
+  takeUtility() {
+    const mask = this._utility;
+    this._utility = 0;
+    return mask;
+  }
+
   reset() {
+    this._utility = 0;
     this._stick = null;
     this._lookId = null;
     this._held.clear();
@@ -64,6 +74,7 @@ export class Touch {
       if (name === 'pause') { this.onPause(); return; }
       if (name === 'scores') { this.scoresOn = !this.scoresOn; return; }
       if (name) {
+        if (name === 'smoke' || name === 'frag') this._utility |= BTN[name];
         this._held.set(id, name);
         if (name === 'aim') this._aimOn = !this._aimOn;
         if (name === 'fire') this._lookLast = { id, x: event.clientX, y: event.clientY };
