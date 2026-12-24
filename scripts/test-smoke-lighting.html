@@ -40,7 +40,7 @@ function check(mobile, wall) {
   const grenades = new Grenades(scene,world,{glows},touch,{});
   grenades.warmUp(camera);
   grenades.reset();
-  const info = new Float32Array(HEADER+STRIDE+11);
+  const info = new Float32Array(HEADER+STRIDE+13);
   info[0]=1;
   info.set([2*TICK_HZ,0,.08,0],HEADER+STRIDE+5);
   // Keep age fixed to isolate flash scattering from the moving density.

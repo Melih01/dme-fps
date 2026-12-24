@@ -1071,7 +1071,9 @@ export class Grenades {
     const base = HEADER + info[0] * STRIDE;
     const mask = info[base + local * 9];
     // Solo practice has extra projectile records, all owned by the local player.
-    const slots = (info.length - base) / 11;
+    // The last pair per player is the authoritative frag/smoke countdown.
+    const timers = info.length - 2 * info[0];
+    const slots = (timers - base) / 11;
     const practice = info[0] === 1 && slots > 1;
     let thrown = (this.previousMask ?? 0) & ~mask;
     this.previousMask = mask;
@@ -1079,7 +1081,16 @@ export class Grenades {
     this.available = !info[3] && info[me + 6] === 0 && info[me + 14] === 0;
     this.ready = this.available && info[me + 31] === 0;
     if (!this.available || !((this.held || this.queued) & mask)) this.cancel();
-    this.controls.forEach((el,i) => el.classList.toggle('spent', !(mask & bits[i])));
+    this.controls.forEach((el,i) => {
+      const seconds = Math.ceil(info[timers + local * 2 + i] / TICK_HZ);
+      el.classList.toggle('spent', !(mask & bits[i]));
+      if (seconds > 0) {
+        const label = seconds + 's';
+        if (el.dataset.refill !== label) el.dataset.refill = label;
+      } else if (el.hasAttribute('data-refill')) {
+        el.removeAttribute('data-refill');
+      }
+    });
     for (const list of [this.holes, this.blasts]) {
       for (let i = list.length - 1; i >= 0; i--) {
         if ((list[i].left -= dt) <= 0) {

@@ -39,11 +39,11 @@ impl Practice {
                 g.advance(&sim.world, kind);
             }
         }
-        for (kind, bit) in [BTN_FRAG, BTN_SMOKE].into_iter().enumerate() {
-            if p.utility & bit as u32 == 0 {
+        for kind in 0..2 {
+            if p.utility_ticks[kind] > 0 {
                 self.shots[self.next[kind]][kind] = p.grenades[kind];
                 self.next[kind] = (self.next[kind] + 1) % SLOTS;
-                p.utility |= bit as u32;
+                p.utility_ticks[kind] = 0;
             }
         }
         // One frag at most can detonate next tick. Feed it to the standard
@@ -63,7 +63,8 @@ impl Practice {
         let mut out = view::info(sim);
         let base = view::HEADER + view::STRIDE;
         let speeds = base + SLOTS * 9;
-        out.resize(speeds + SLOTS * 2, 0.0);
+        out.truncate(base + 9);
+        out.resize(speeds + SLOTS * 2 + 2, 0.0);
         for (slot, pair) in self.shots.iter().enumerate() {
             for (kind, g) in pair.iter().enumerate() {
                 let at = base + slot * 9 + 1 + kind * 4;

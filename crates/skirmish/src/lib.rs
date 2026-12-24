@@ -60,6 +60,7 @@ pub const CENTER_Y: f32 = RADIUS + HALF_HEIGHT;
 /// Eye height relative to the body center (1.6 m above the ground).
 pub const EYE_Y: f32 = 0.7;
 
+const UTILITY_REFILL: u32 = 30 * TICK_HZ;
 const DT: f32 = 1.0 / TICK_HZ as f32;
 const WALK_SPEED: f32 = 5.6;
 const SPRINT_SPEED: f32 = 7.6;
@@ -202,7 +203,15 @@ pub struct Player {
     /// before the fire interval has elapsed is not lost, it fires once the interval is over.
     pub trigger_buffer: u32,
     grenades: [Grenade; 2],
-    utility: u32,
+    /// Remaining ticks until the single frag and smoke charges are available.
+    utility_ticks: [u32; 2],
+}
+
+impl Player {
+    fn utility(&self) -> u32 {
+        let [frag, smoke] = self.utility_ticks;
+        (u32::from(frag == 0) * BTN_FRAG as u32) | (u32::from(smoke == 0) * BTN_SMOKE as u32)
+    }
 }
 
 /// Shared match state.
@@ -331,7 +340,7 @@ fn fresh(slot: u32, body: BodyRef, yaw: f32) -> Player {
         killed_by_head: 0,
         trigger_buffer: 0,
         grenades: [Grenade::zeroed(); 2],
-        utility: (BTN_FRAG | BTN_SMOKE) as u32,
+        utility_ticks: [0; 2],
     }
 }
 
@@ -355,7 +364,7 @@ fn respawn(world: &mut World, p: &mut Player, spawn: usize) {
     p.reload = 0;
     p.heat = 0.0;
     p.trigger_buffer = 0;
-    p.utility = (BTN_FRAG | BTN_SMOKE) as u32;
+    p.utility_ticks = [0; 2];
 }
 
 /// Look angles for this tick's shot, with recoil and spread applied.
@@ -384,7 +393,8 @@ impl Game for Skirmish {
     const MAX_ENTITIES: u32 = 32;
     const CONTENT: &'static [u8] = LEVEL.as_bytes();
     /// 5: throwable utility and blast damage.
-    const RULES: u32 = 5;
+    /// 6: independent grenade refills after 30 seconds.
+    const RULES: u32 = 6;
 
     fn register(layout: &mut LayoutBuilder) {
         layout.component::<Player>("Player").resource::<Match>("Match");
@@ -464,6 +474,9 @@ impl Game for Skirmish {
             p.pitch = input.pitch_radians();
             p.protect = p.protect.saturating_sub(1);
             p.cooldown = p.cooldown.saturating_sub(1);
+            for ticks in &mut p.utility_ticks {
+                *ticks = ticks.saturating_sub(1);
+            }
             p.heat *= HEAT_DECAY;
             if p.heat < 0.001 {
                 p.heat = 0.0;
@@ -562,11 +575,12 @@ impl Game for Skirmish {
             }
             let pressed = buttons & !p.prev_buttons;
             p.prev_buttons = buttons;
-            if p.cooldown == 0 && p.reload == 0 && pressed & p.utility != 0 {
-                let (kind, bit) = if pressed & p.utility & BTN_FRAG as u32 != 0 { (0, BTN_FRAG) } else { (1, BTN_SMOKE) };
+            let usable = pressed & p.utility();
+            if p.cooldown == 0 && p.reload == 0 && usable != 0 {
+                let kind = usize::from(usable & BTN_FRAG as u32 == 0);
                 let eye = positions[i].unwrap() + Vec3::new(0.0, EYE_Y, 0.0);
                 p.grenades[kind] = Grenade::throw(eye, direction(p.yaw, p.pitch), kind);
-                p.utility &= !(bit as u32);
+                p.utility_ticks[kind] = UTILITY_REFILL;
                 p.cooldown = 26;
                 p.protect = 0;
                 continue;
@@ -845,7 +859,7 @@ mod tests {
                 let smoke = bit == BTN_SMOKE;
                 let mut path = Vec::new();
                 view::throw_path(&sim, 0, smoke, yaw, pitch, &mut path);
-                assert_eq!(players(&sim)[0].utility, (BTN_FRAG | BTN_SMOKE) as u32);
+                assert_eq!(players(&sim)[0].utility(), (BTN_FRAG | BTN_SMOKE) as u32);
                 sim.step(&[Input::new(0.0, 0.0, bit, yaw, pitch)]);
                 assert!(!path.is_empty());
                 for point in path.as_chunks::<3>().0 {
@@ -854,6 +868,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn multiplayer_refills_one_of_each_independently_from_release() {
+        let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 7, players: 2 });
+        let both = (BTN_SMOKE | BTN_FRAG) as u32;
+        let idle = Input::default();
+        let smoke = Input::new(0.0, 0.0, BTN_SMOKE, 0.0, 0.35);
+        let frag = Input::new(0.0, 0.0, BTN_FRAG, 0.0, 0.35);
+        sim.step(&[smoke, idle]);
+        assert_eq!(players(&sim)[0].utility_ticks, [0, 1800]);
+        for _ in 1..60 {
+            sim.step(&[idle, idle]);
+        }
+        sim.step(&[frag, idle]);
+        let info = view::info(&sim);
+        assert_eq!(&info[info.len() - 4..], &[1800., 1740., 0., 0.]);
+        for _ in 61..1799 {
+            sim.step(&[idle, idle]);
+        }
+        sim.step(&[smoke, idle]); // one tick too early
+        assert_eq!(players(&sim)[0].utility_ticks, [61, 1]);
+        sim.step(&[idle, idle]);
+        assert_eq!(players(&sim)[0].utility(), BTN_SMOKE as u32);
+        assert_eq!(players(&sim)[1].utility(), both);
+        for _ in 1..60 {
+            sim.step(&[idle, idle]);
+        }
+        assert_eq!(players(&sim)[0].utility_ticks, [1, 0]);
+        sim.step(&[frag, idle]); // accepted on the exact expiry tick
+        assert_eq!(players(&sim)[0].utility_ticks, [1800, 0]);
+
+        let (entity, player) = sim.world.frame.iter::<Player>().next().unwrap();
+        let mut p = *player;
+        p.utility_ticks = [1500, 1200];
+        p.respawn = 1;
+        sim.world.frame.insert(entity, p);
+        sim.step(&[idle, idle]);
+        assert_eq!(players(&sim)[0].utility(), both);
     }
 
     #[test]
@@ -869,7 +922,7 @@ mod tests {
                 sim.step(&[input]);
             }
             let p = players(&sim)[0];
-            assert_eq!(p.utility, BTN_FRAG as u32);
+            assert_eq!(p.utility(), BTN_FRAG as u32);
             assert_eq!(p.grenades[1].phase, 1);
             assert!(p.grenades[1].pos[1] >= 0.0);
             assert_eq!(p.hp, MAX_HP);
