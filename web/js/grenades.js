@@ -801,11 +801,16 @@ function sortBands(clouds,camera) {
     const join = mesh.material.uniforms.join.value;
     if (!join.w) continue;
     const count = mesh.userData.layers/mesh.userData.bandSize;
-    const span = 4.95 + Math.abs(join.x*m[8]+join.y*m[9]+join.z*m[10]);
+    // Use one depth ladder per connected volume. Sorting on each
+    // interpolated centre flips every band at once on a small camera pan.
+    const {anchor,span} = mesh.userData.cluster;
     for (let j=0;j<count;j++) {
       const bound = (j ? mesh.children[j-1] : mesh).boundingSphere;
       const z = span*((j+.5)*2/count-1)+i*.001;
-      bound.center.set(join.x+m[8]*z,join.y+m[9]*z,join.z+m[10]*z);
+      bound.center.copy(anchor).sub(mesh.position);
+      bound.center.x += m[8]*z;
+      bound.center.y += m[9]*z;
+      bound.center.z += m[10]*z;
       bound.radius = 5+bound.center.length();
     }
   }
@@ -817,9 +822,19 @@ function spatialOrder(a,b) {
 }
 
 function joinClouds(clouds) {
-  if (clouds.length>1) clouds.sort(spatialOrder);
+  if (!clouds.length) return;
+  if (clouds.length===1) {
+    clouds[0].material.uniforms.join.value.set(0,0,0,0);
+    weave(clouds[0],false);
+    return;
+  }
+  clouds.sort(spatialOrder);
   for (const mesh of clouds) {
     const age = mesh.material.uniforms.age.value;
+    const group = mesh.userData.group ??= {anchor:new V()};
+    group.anchor.set(0,0,0);
+    group.mass = group.span = 0;
+    mesh.userData.cluster = group;
     mesh.userData.mass = THREE.MathUtils.smoothstep(age,0,.51)*(1-THREE.MathUtils.smoothstep(age,11,14));
   }
   for (const mesh of clouds) {
@@ -829,6 +844,12 @@ function joinClouds(clouds) {
       const d = mesh.position.distanceTo(other.position);
       const weight = (1-THREE.MathUtils.smoothstep(d,6.4,9.9))
         * mesh.userData.mass*other.userData.mass;
+      if (weight===0) continue;
+      // A bridge plume can connect two previously separate groups.
+      const from = other.userData.cluster, to = mesh.userData.cluster;
+      if (from!==to) for (const member of clouds) {
+        if (member.userData.cluster===from) member.userData.cluster = to;
+      }
       join.x += weight*(other.position.x-mesh.position.x);
       join.y += weight*(other.position.y-mesh.position.y);
       join.z += weight*(other.position.z-mesh.position.z);
@@ -837,6 +858,18 @@ function joinClouds(clouds) {
     const active = join.w>0;
     join.multiplyScalar(1/(1+join.w));
     weave(mesh,active);
+  }
+  // Weight the shared centre by plume age so ignition and expiry do
+  // not abruptly move the sort bounds relative to other effects.
+  for (const mesh of clouds) {
+    const {cluster,mass} = mesh.userData;
+    if (!mass) continue;
+    cluster.mass += mass;
+    cluster.anchor.lerp(mesh.position,mass/cluster.mass);
+  }
+  for (const mesh of clouds) {
+    const {cluster,mass} = mesh.userData;
+    cluster.span = Math.max(cluster.span,4.95+mass*mesh.position.distanceTo(cluster.anchor));
   }
 }
 
