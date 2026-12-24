@@ -614,6 +614,19 @@ function volume(mobile, shadows, lamps, flashCount) {
           float valley = lip*smoothstep(.37,.94,r);
           deformed.y += valley*(.19+.89*(.68-a0.a)-.52*eddy.x);
         }
+        // During discharge, neighbouring parcels leave the canister at
+        // different speeds. Sample their launch direction on a shell so
+        // an advancing tuft stays attached to the roll that feeds it.
+        float fringe = 0.;
+        if (age<1.3 && r>.48) {
+          float pulseEdge = rise*(1.-smoothstep(.48,1.3,age))
+                          *smoothstep(.48,.81,r)*smoothstep(-.35,.18,q.y)*shelter;
+          vec3 outward = q/r;
+          vec3 shellUV = seed+outward*.60+eddy*.073+(a1.rgb-.5)*.048-vec3(0.,.10*age,0.);
+          vec4 tuft = texture(noiseMap,shellUV);
+          fringe = pulseEdge*(smoothstep(.44,.91,tuft.a+.32*tuft.y-.16+.22*(f-.68))-.59);
+          deformed -= outward*(.29*fringe);
+        }
         // Cooler air cuts down between the rising billows. Backtrace its
         // boundary with the same moving parcels as the internal folds, so
         // the shadow probes see the notches as the tips turn outwards.
@@ -644,11 +657,14 @@ function volume(mobile, shadows, lamps, flashCount) {
           float seam = smoothstep(-.14,.16,.68-a0.a+.54*(.68-a1.a)+.32*eddy.z);
           rim += growth.w*smoothstep(-.38,.16,q.y)*(.24*seam);
         }
+        // Keep positive offsets inside the ray bounds so an advancing
+        // tip never exposes the hard cutoff of the volume.
+        rim = max(r,rim-.30*fringe);
         density *= 1.-smoothstep(.89,1.02,rim);
         // Momentum is lost at a turn. A second, slower front fills the
         // sheltered wake after the initial free-air pulse has passed.
         float lag = smoothstep(.07,1.15,detour);
-        float front = travel + filling + (.67-f)*.56 + lag*1.85*(1.-smoothstep(.14,.73,age));
+        float front = travel - .52*fringe + filling + (.67-f)*.56 + lag*1.85*(1.-smoothstep(.14,.73,age));
         density *= 1.-smoothstep(reach-.67,reach+.64,front);
         if (density < .003) discard;
 

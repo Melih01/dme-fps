@@ -139,7 +139,7 @@ function check(mobile, wall, slit=null) {
       return diff/12000;
     }
     // Check both alternating traces through full-strength circulation.
-    for (const tick of [29,128,129,212,295,378,462,545,628]) {
+    for (const tick of [29,46,77,78,128,129,212,295,378,462,545,628]) {
       const [a,b,c,d]=[tick-2,tick-1,tick,tick+1].map(motionAt);
       const delta=change(b,c), adjacent=(change(a,b)+change(c,d))/2;
       if (adjacent<.05 || delta>1.5*adjacent || delta<.5*adjacent) {
@@ -351,6 +351,29 @@ function mutualShadow(mobile) {
   if (clear-shadow<20 || shadow<60 || Math.abs(away-restored)>1) {
     throw Error(JSON.stringify({mobile,clear,shadow,away,restored}));
   }
+  info[base+14]=0;
+  // Against black, measure the advancing silhouette's deviation from
+  // its 21-pixel moving average. Catch a smooth dome or a ragged cutoff.
+  let roughness=0;
+  for (const tick of [19,25,31,37,43]) {
+    info[base+5]=tick;
+    grenades.update(info,0,1/TICK_HZ);
+    renderer.render(scene,camera);
+    ctx.drawImage(renderer.domElement,0,0);
+    const pixels=ctx.getImageData(260,40,120,140).data;
+    const profile=[];
+    for (let x=0;x<120;x++) {
+      let y=0;
+      while (y<140 && pixels[4*(120*y+x)]<45) y++;
+      profile.push(y);
+    }
+    for (let x=10;x<110;x++) {
+      let avg=0;
+      for (let k=x-10;k<=x+10;k++) avg+=profile[k]/21;
+      roughness+=Math.abs(profile[x]-avg)/500;
+    }
+  }
+  if (roughness<.71 || roughness>2.5) throw Error(JSON.stringify({mobile,roughness}));
   // One mature plume and one growing plume share a silhouette. A
   // subpixel pan across their centres must not swap transparent layers.
   info.set([150,-1.5,.08,0],base+5);
