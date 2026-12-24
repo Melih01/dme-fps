@@ -75,6 +75,7 @@ function check(mobile, wall, slit=null) {
   }
   if (slit!==null) {
     render(0,0);
+    let gain=0;
     const data=ctx.getImageData(300,164,40,33).data;
     if (slit===0) {
       const rgb=[0,0,0];
@@ -88,13 +89,27 @@ function check(mobile, wall, slit=null) {
         throw Error(JSON.stringify({mobile,shade:rgb}));
       }
     }
+    if (slit===0 || slit===2) {
+      const edge=()=>ctx.getImageData(300,160,40,40).data;
+      const before=edge();
+      info[HEADER+18]=1;
+      info.set([0,1.4,-6,1],HEADER+19);
+      info.set([0,1.4,9,info[1]+1],info.length-6);
+      render(0,0,9);
+      const after=edge();
+      // Wait until the tracer has passed. Compare only positive changes
+      // so a darker opening cannot count as scattered sunlight.
+      for (let i=0;i<after.length;i+=4) {
+        gain+=Math.max(0,after[i]-before[i]);
+      }
+    }
     let width=0;
     for (let y=0;y<33;y++) {
       let sum=0;
       for (let x=0;x<40;x++) sum+=data[4*(y*40+x)];
       if (sum>40*145) width++;
     }
-    return width;
+    return {width,gain};
   }
   if (!wall) {
     // Follow the rising front above eye level, excluding the canister.
@@ -364,7 +379,11 @@ try {
   for (const mobile of [true,false]) {
     mutualShadow(mobile);
     for (const wall of [false,true]) check(mobile,wall);
-    const [closed,thin,wide]=[0,.125,.25].map(gap=>check(mobile,false,gap));
+    const gaps=[0,.125,.25,2].map(gap=>check(mobile,false,gap));
+    const [closed,thin,wide]=gaps.map(gap=>gap.width);
+    if (gaps[3].gain<1.6*gaps[0].gain || gaps[3].gain<1200) {
+      throw Error(JSON.stringify({mobile,gaps}));
+    }
     if (closed!==0 || thin<1 || thin>6 || wide<thin+3) {
       throw Error(JSON.stringify({mobile,closed,thin,wide}));
     }

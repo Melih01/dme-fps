@@ -464,7 +464,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         vec3 eddy = a0.rgb-.5;
         // Follow the tracer head along a finite segment. Use the largest
         // displacement so that overlapping bursts never add light or rims.
-        float channel = 1., curl = 0., spark = 0.;
+        float channel = 1., curl = 0., spark = 0., shaft = 0.;
         vec3 entrained = vec3(0.);
         for(int i=0;i<MAX_WAKES;i++){
           if (cuts[i].w<=0.) break;
@@ -492,7 +492,23 @@ function volume(mobile, shadows, lamps, flashCount) {
             entrained = lip*(dir*.13 + tangent*(.32+closing) + vec3(0.,.15*closing,0.));
             curl = lip;
           }
-          exposed = max(exposed,lip*max(0.,-dot(delta,sunDir))/max(dist,.04));
+          if (lip>0.) {
+            // A grazing ray can travel down the bore without facing its
+            // wall. Limit the clear path to the swept segment, including
+            // the moving tracer head, and narrow the cone as gas returns.
+            float alignment = dot(dir,sunDir);
+            float tip = min(tracks[i].w,lead+cuts[i].w*tracerSpeed);
+            float run = alignment>0. ? tip-along : along;
+            float width = radius*radius;
+            float angle2 = max(0.,1.-alignment*alignment);
+            float axial = width*(1.-angle2)/(width+1.44*angle2+.001);
+            float openPath = axial*smoothstep(.12,1.6,run)*remaining;
+            float facingSun = max(0.,-dot(delta,sunDir))/max(dist,.04);
+            // Break up the lit band on the same folds as the closing lip.
+            float scatter = .15+.35*smoothstep(-.2,.22,fold+.65*(a0.a-.67));
+            exposed = max(exposed,lip*facingSun);
+            shaft = max(shaft,lip*scatter*openPath);
+          }
           // The tracer lights the compressed rim, then leaves a brief
           // warm scatter as the low-density channel closes behind it.
           float trail = cuts[i].w*tracerSpeed-along;
@@ -661,6 +677,10 @@ function volume(mobile, shadows, lamps, flashCount) {
         float transmission = smoothstep(.32,.88,blocker+.69*erosion);
         // The short ray through a forming plume transmits more sunlight.
         transmission += (1.-transmission)*growth.z*.53;
+        float direct = directSun(field.g);
+        float lit = direct * sunlight;
+        // A roof or a second cloud can block the entire shaft.
+        exposed = max(exposed,shaft*lit);
         // Sunlight reaches the inner face exposed by the blast.
         transmission = mix(transmission,1.,min(exposed,1.));
         float folds = (a1.a-shade)*.38 + (f-.67)*.15 + (a0.a-.67)*.24;
@@ -675,8 +695,6 @@ function volume(mobile, shadows, lamps, flashCount) {
         float hollow = smoothstep(.015,.27,shade-cloud+.09*(.68-a0.a));
         float occlusion = hollow*(.65-.37*low)*(.95-.52*transmission)
                         * (1.-.67*growth.z)*(1.-min(exposed,1.));
-        float direct = directSun(field.g);
-        float lit = direct * sunlight;
         float sun = lit * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
         float frontLit = smoothstep(-.15,.92,-sunAngle);
         float fill = (.24+.76*broad)*(.64+.36*frontLit);
