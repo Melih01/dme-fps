@@ -782,6 +782,22 @@ function volume(mobile, shadows, lamps, flashCount) {
         color += yard*vec3(.047,.014,.002)*(.28+.72*pocket)*(.38+.62*sky)
                *clamp(1.+1.45*folds+.31*ambient,.5,1.45);
         color += skylit*(sky-.42)*vec3(.019,.030,.045)*(1.-.64*horizon);
+        color *= 1.-yard*vec3(0.,.09,.24);
+        // Sample the moving canopy above each shaded roll. Follow both
+        // transport phases so a pocket stays dark until its cap rolls off.
+        // The lower sheet is already screened by the dense core.
+        float visible = skylit*smoothstep(.0,1.35,p.y)*(1.-innerLight.x);
+        if (visible>.001) {
+          vec3 up = base+vec3(0.,0.,.054);
+          float cap = texture(noiseMap,up-traceA*texelScale).a;
+          if (current.w>0.) {
+            cap = mix(cap,texture(noiseMap,up-traceB*texelScale).a,current.z);
+            cap += (cap-.68)*(.95*contrast);
+          }
+          float relief = smoothstep(-.21,.21,a0.a-cap+.12*ambient+.28*folds);
+          color *= 1.+visible*vec3(1.14,1.08,.95)*(relief-.55);
+          color += visible*relief*vec3(.030,.010,.002);
+        }
         color = max(vec3(0.),color);
         // Forward scattering peaks on sunlit, optically thin folds.
         float mu = max(0.,sunAngle);
