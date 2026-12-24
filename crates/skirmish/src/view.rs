@@ -13,6 +13,8 @@
 //! last shot, 22 kind of the last shot, 23 hit count, 24 zone of the last hit, 25 total damage
 //! taken, 26 slot of the last attacker, 27 killer's slot, 28 killed by a headshot, 29 horizontal
 //! speed, 30 view id, 31 ticks until the next shot.
+//! After all player records, each slot has 9 more values: inventory mask,
+//! then phase and xyz for frag and smoke respectively (negative = flying).
 
 use crate::{Match, Player, Skirmish, FRAG_LIMIT, WEAPON_TABLE};
 use sim_core::Sim;
@@ -39,7 +41,8 @@ pub fn info(sim: &Sim<Skirmish>) -> Vec<f32> {
     let world = &sim.world;
     let m = world.frame.res::<Match>();
     let players = sim.config().players as usize;
-    let mut out = vec![0.0; HEADER + players * STRIDE];
+    let utility = HEADER + players * STRIDE;
+    let mut out = vec![0.0; utility + players * 9];
     out[..HEADER].copy_from_slice(&[
         players as f32,
         m.tick as f32,
@@ -95,6 +98,13 @@ pub fn info(sim: &Sim<Skirmish>) -> Vec<f32> {
         ];
         let at = HEADER + slot * STRIDE;
         out[at..at + STRIDE].copy_from_slice(&record);
+        let offset = utility + slot * 9;
+        out[offset] = p.utility as f32;
+        for (kind, g) in p.grenades.iter().enumerate() {
+            let i = offset + 1 + kind * 4;
+            out[i] = g.phase as f32;
+            out[i + 1..i + 4].copy_from_slice(&g.pos);
+        }
     }
     out
 }
