@@ -69,7 +69,7 @@ function slices(layers, segments = 1) {
   return geometry;
 }
 
-function volume(mobile, shadows, lamps) {
+function volume(mobile, shadows, lamps, flashCount) {
   const fill = new THREE.Data3DTexture(new Uint8Array(4 * GRID ** 3), GRID, GRID, GRID);
   fill.minFilter = fill.magFilter = THREE.LinearFilter;
   fill.unpackAlignment = 1;
@@ -85,7 +85,7 @@ function volume(mobile, shadows, lamps) {
       fillMap: { value: fill }, sunDir: { value: new V() },
       firstPath: { value: null }, secondPath: { value: null },
       waveTimes: { value: new THREE.Vector4() },
-      glow: { value: new THREE.Vector4(0,0,0,0) },
+      flashes: { value: Array.from({length:flashCount}, () => new THREE.Vector4()) },
       plumes: { value: shadows.volumes }, plumeOpacity: { value: shadows.opacity },
       outlet: { value: new Float32Array(4) },
       band: { value: 0 }, join: { value: new THREE.Vector4(0,0,0,0) },
@@ -95,13 +95,14 @@ function volume(mobile, shadows, lamps) {
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       tracks: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
     },
-    defines: { PRESSURE_SPAN: (GRID*PRESSURE_CELL).toFixed(2), CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
+    defines: { FLASH_COUNT: flashCount, PRESSURE_SPAN: (GRID*PRESSURE_CELL).toFixed(2), CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
       varying vec3 local;
       uniform vec4 growth;
       varying vec3 deflection;
       varying float coverage;
-      varying vec3 visibility;
+      varying vec2 waveVisibility;
+      varying vec4 incident;
       varying float sunAngle;
       varying vec2 innerLight;
       varying float sunlight;
@@ -111,7 +112,7 @@ function volume(mobile, shadows, lamps) {
       precision highp sampler3D;
       uniform sampler3D fillMap, lampMap;
       uniform vec3 lampOrigin, lampScale;
-      uniform vec4 waves[2], waveTimes, glow;
+      uniform vec4 waves[2], waveTimes, flashes[FLASH_COUNT];
       uniform vec3 sunDir;
       // Trace only during flashes, once per mesh vertex. Ignore a small
       // bias at the emitter so an impact on steel can light its near face.
@@ -210,10 +211,23 @@ function volume(mobile, shadows, lamps) {
         lampLight = irradiance*irradiance;
         vec3 ray = local-eye;
         sunAngle = dot(ray,sunDir)/max(.001,length(ray));
-        visibility = vec3(0.);
-        if (glow.w>0.) visibility.x = visibleFrom(glow.xyz,2.3);
-        if (waves[0].w>0. && waveTimes.z>0.) visibility.y = visibleFrom(waves[0].xyz,5.8);
-        if (waves[1].w>0. && waveTimes.w>0.) visibility.z = visibleFrom(waves[1].xyz,5.8);
+        waveVisibility = vec2(0.);
+        incident = vec4(0.);
+        // Gather independently so a bright impact on the far side cannot
+        // extinguish a closer muzzle flash. Trace only affected vertices.
+        for (int i=0;i<FLASH_COUNT;i++) {
+          vec4 source = flashes[i];
+          if (source.w<=0.) break;
+          vec3 delta = local-source.xyz;
+          float d2 = dot(delta,delta);
+          if (d2<5.29) {
+            float energy = source.w*(1.-d2/5.29)/(.58+d2);
+            float light = energy*visibleFrom(source.xyz,2.3);
+            incident += light*vec4(-delta,1.);
+          }
+        }
+        if (waves[0].w>0. && waveTimes.z>0.) waveVisibility.x = visibleFrom(waves[0].xyz,5.8);
+        if (waves[1].w>0. && waveTimes.w>0.) waveVisibility.y = visibleFrom(waves[1].xyz,5.8);
         vec4 cell = texture(fillMap,uv);
         float here = cell.r;
         // Dense gas close to the eye mixes light arriving from several
@@ -248,7 +262,8 @@ function volume(mobile, shadows, lamps) {
       uniform vec4 growth;
       varying vec3 deflection;
       varying float coverage;
-      varying vec3 visibility;
+      varying vec2 waveVisibility;
+      varying vec4 incident;
       varying float sunAngle;
       varying vec2 innerLight;
       varying float sunlight;
@@ -257,7 +272,7 @@ function volume(mobile, shadows, lamps) {
       uniform float age;
       uniform vec3 sunDir;
       uniform vec4 drift, outlet, motion;
-      uniform vec4 cuts[4], waves[2], waveTimes, glow;
+      uniform vec4 cuts[4], waves[2], waveTimes;
       uniform vec3 seed, heads[4];
       uniform vec4 tracks[4];
       const float speed = ${TRACER_SPEED.toFixed(1)};
@@ -305,7 +320,7 @@ function volume(mobile, shadows, lamps) {
           float pressure = wave.w*(1.+.14*high-.45*low*recovery);
           // Only the direct ray carries the flash. Pressure can still
           // reach sheltered air by travelling around an obstacle.
-          float light = i==0 ? waveTimes.z*visibility.y : waveTimes.w*visibility.z;
+          float light = i==0 ? waveTimes.z*waveVisibility.x : waveTimes.w*waveVisibility.y;
           flash += light*(1.-smoothstep(.6,5.8,dist));
           if (dist>1.12*pressure) continue;
           vec3 coords = delta/PRESSURE_SPAN+.5;
@@ -476,11 +491,6 @@ function volume(mobile, shadows, lamps) {
         density *= 1.-smoothstep(reach-.67,reach+.64,front);
         if (density < .003) discard;
 
-        if (glow.w > 0.) {
-          vec3 toLight = local-glow.xyz;
-          float d2 = dot(toLight,toLight);
-          flash += visibility.x * glow.w * max(0.,1.-d2*.19)/(.58+d2);
-        }
         if (gap<1.25) {
           float breakup = (a0.a-.67)*.21 + (a1.a-.67)*.079 + (f-.67)*.042;
           float d = gap + clamp(breakup,-.21,.17);
@@ -539,6 +549,15 @@ function volume(mobile, shadows, lamps) {
         // folds absorb more light along their dense inner edges.
         float extinction = smoothstep(.48,.90,.68*cloud+.32*a1.a);
         color += lampLight*(.82-.53*extinction)*(.68+.32*clamp(edge+.45,0.,1.));
+        // The first moment points toward the lit side. Equal opposing
+        // lights retain their energy even if their directions cancel.
+        if (incident.w>.001) {
+          vec3 toward = incident.xyz/incident.w;
+          vec3 probe = deformed+clamp(toward,vec3(-1.),vec3(1.))*vec3(.17,.24,.17);
+          float open = smoothstep(.36,.86,plume(probe)+(.68-cloud)*.78+erosion);
+          float scatter = .52+.55*open+.26*(1.-extinction)+.18*curl;
+          color += incident.w*scatter*vec3(1.,.39,.105);
+        }
         color += flash * vec3(1.,.38,.09);
         gl_FragColor = vec4(color,1.-exp(-density * coverage * 23.0 / LAYERS));
         #include <colorspace_fragment>
@@ -955,7 +974,7 @@ export class Grenades {
 
   create(kind) {
     const body = projectile(kind);
-    const effect = kind ? volume(!!this.touch,this.world.smokeShadows,this.lamps) : fireball(!!this.touch);
+    const effect = kind ? volume(!!this.touch,this.world.smokeShadows,this.lamps,this.fx.glows.length) : fireball(!!this.touch);
     this.scene.add(body, effect);
     return { body, effect, phase: 0 };
   }
@@ -1135,20 +1154,17 @@ export class Grenades {
         heads[2].y -= .24*(1-ramp(age,.19,.55));
         heads[3].y += .21*ramp(age,.22,.51)*(1-ramp(age,.51,.8));
       }
-      // Scatter the strongest nearby muzzle/impact light in the smoke.
-      // Explosions have a separate pulse timed to the pressure wave.
-      const glow = u.glow.value;
-      let strongest = 0;
-      glow.w = 0;
+      // Compact the transient lights for the vertex pass. Explosion light
+      // is already carried by the pressure waves.
+      const flashes = u.flashes.value;
+      let active = 0;
       for (const light of this.fx.glows) {
         if (light.intensity<=0 || light.userData.fadeRate!==60) continue;
-        const d2 = light.position.distanceToSquared(center);
-        const score = light.intensity/(1+d2);
-        if (d2>64 || score<=strongest) continue;
-        strongest = score;
         const p = light.position;
-        glow.set(p.x-center.x,p.y-center.y,p.z-center.z,.091*light.intensity);
+        if (p.distanceToSquared(center)>64) continue;
+        flashes[active++].set(p.x-center.x,p.y-center.y,p.z-center.z,.091*light.intensity);
       }
+      if (active<flashes.length) flashes[active].w = 0;
       // Keep the two closest pressure fronts. A second impact must not
       // close the hole from the first one on the other side of this cloud.
       const [front, second] = u.waves.value;
