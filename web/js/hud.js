@@ -85,7 +85,7 @@ export class Hud {
   damage(angle, amount) {
     const arc = document.createElement('i');
     arc.style.transform = `rotate(${angle}rad)`;
-    arc.addEventListener('animationend', () => arc.remove());
+    arc.expiresAt = performance.now() + 1100;
     this.el.damage.appendChild(arc);
     this._hurt = Math.min(this._hurt + amount / 60, 1);
   }
@@ -109,6 +109,17 @@ export class Hud {
   /// Per-frame state; the fields of `s` are filled in `main.js`.
   update(delta, s) {
     this.localSlot = s.localSlot;
+    // Fade on the same frame clock as the blast and vignette. A separate
+    // compositor animation can compete with WebGL on high-DPI screens.
+    if (this.el.damage.firstChild) {
+      const now = performance.now();
+      for (let arc = this.el.damage.lastChild, prev; arc; arc = prev) {
+        prev = arc.previousSibling;
+        const left = (arc.expiresAt - now) / 1100;
+        if (left <= 0) arc.remove();
+        else arc.style.opacity = (left * left * (1.45 - .45 * left)).toFixed(2);
+      }
+    }
     this._hurt = Math.max(this._hurt - delta * 1.4, 0);
     if (this._hitTimer > 0) {
       this._hitTimer -= delta;

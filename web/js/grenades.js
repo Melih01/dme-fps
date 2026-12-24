@@ -379,6 +379,13 @@ function volume(mobile, shadows, lamps, flashCount) {
         vec2 ringUV = vec2(radius-1.82,parcel.y-.58);
         float speed = current.w*(.48+.52*shelter)/(1.+.23*dot(ringUV,ringUV));
         vec3 velocity = vec3(plane*(ringUV.y/radius),-ringUV.x)*speed;
+        // Opposite circulation around two moving updrafts. The tangential
+        // components cancel far from the heads and shear at their seam.
+        vec2 left = plane-4.76*heads[0].xz;
+        vec2 right = plane-4.76*heads[1].xz;
+        vec2 spinPair = left/(1.+dot(left,left))-right/(1.+dot(right,right));
+        velocity.xy += vec2(-spinPair.y,spinPair.x)*current.w*shelter
+                     * smoothstep(-.85,.52,parcel.y);
         velocity.z *= smoothstep(-1.32,-.52,local.y);
         vec3 shift = velocity*vec3(.075,.075,.06);
         vec3 base = axis+coarseOffset;
@@ -483,7 +490,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         float low = 1.-smoothstep(-.46,1.46,p.y);
         // Keep the lit ridge coherent as the four larger rolls separate.
         float crest = smoothstep(.12,.57,q.y);
-        deformed.y += crest*((.68-a0.a)*.49+eddy.y*.21);
+        deformed.y += crest*((.68-a0.a)*.62+eddy.y*.32);
         // Small rolls peel away from the rising lip. Use the same
         // displaced surface for the silhouette and the light probes.
         float lip = 0.;
@@ -536,6 +543,12 @@ function volume(mobile, shadows, lamps, flashCount) {
         // their cavities according to depth below the broad sunward face.
         float facing = dot(deformed,sunDir)+.33*(a0.a-.68);
         float broad = smoothstep(-.44,.74,facing+.21*q.y+.15*(a0.a-.67));
+        // The sunward lip intercepts light before it reaches a recessed
+        // fold. Use the transported density difference along the light
+        // ray, so the shade rolls with the plume even in full sun.
+        float hollow = smoothstep(.015,.27,shade-cloud+.09*(.68-a0.a));
+        float occlusion = hollow*(.65-.37*low)*(.95-.52*transmission)
+                        * (1.-.67*growth.z)*(1.-min(exposed,1.));
         float lit = field.g * sunlight;
         float sun = lit * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
         float frontLit = smoothstep(-.15,.92,-sunAngle);
@@ -550,7 +563,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         float bounce = (1.-field.g)*(.4+.6*field.b) * (.64-.33*q.y);
         float pocket = clamp(.41+.59*transmission+folds*.81,.2,1.);
         vec3 color = mix(vec3(.005,.009,.017),vec3(.058,.103,.176),sky)*(.54+.46*pocket)
-                   + vec3(.637,.412,.211)*mix(sun*sun,fill*lit,.32+.32*frontLit)
+                   + vec3(.637,.412,.211)*mix(sun*sun,fill*lit,.32+.32*frontLit)*(1.-occlusion)
                    + vec3(.159,.093,.042)*field.a*sunlight
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
