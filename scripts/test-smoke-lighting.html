@@ -37,7 +37,7 @@ function check(mobile, wall) {
     userData:{fadeRate:60},intensity:0,
   }));
   const touch = mobile ? {root:document.querySelector('#hud')} : null;
-  const grenades = new Grenades(scene,world,{glows},touch,{});
+  const grenades = new Grenades(scene,world,{glows,explode(){}},touch,{playAt(){}});
   grenades.warmUp(camera);
   grenades.reset();
   const info = new Float32Array(HEADER+STRIDE+17);
@@ -49,7 +49,13 @@ function check(mobile, wall) {
     glows[5].intensity=right;
     info[1]+=ticks;
     grenades.update(info,0,ticks/TICK_HZ);
+    // Keep the fireball out of the pressure readback without changing
+    // the visibility state that the test checks after the render.
+    const fragMesh=grenades.items[0].effect;
+    const visible=fragMesh.visible;
+    fragMesh.visible=false;
     renderer.render(scene,camera);
+    fragMesh.visible=visible;
     ctx.drawImage(renderer.domElement,0,0);
     return [239,401,320].map(x=>{
       const pixels=ctx.getImageData(x-26,154,52,52).data;
@@ -132,12 +138,27 @@ function check(mobile, wall) {
     }
     glows[0].userData.muzzle=glows[5].userData.muzzle=false;
     render(0,0,42);
-    const origin=new THREE.Vector3(0,.08,0);
-    grenades.blast(origin);
+    const frag=HEADER+STRIDE+1;
+    info.set([2,0,.08,0],frag);
     const flash=render(0,0,2)[2];
+    info[frag]=18;
     const open=render(0,0,16)[2];
-    const held=render(0,0,78)[2];
-    const closed=render(0,0,116)[2];
+    info[frag]=96;
+    const held=render(0,0,1)[2];
+    const frozen=render(0,0,90)[2];
+    if (Math.abs(held-frozen)>1 || grenades.items[0].effect.visible) throw Error('pressure drift');
+    info[frag]=0;
+    const closed=render(0,0,1)[2];
+    // A late snapshot must recover the opening without replaying ignition.
+    info[frag]=96;
+    const late=render(0,0,2)[2];
+    if (Math.abs(held-late)>1 || grenades.blasts.length!==1) throw Error('lost late pressure');
+    info[frag+1]=2;
+    render(0,0,1);
+    if (grenades.blasts[0].start.x!==2) throw Error('stale pressure origin');
+    info[frag]=0;
+    render(0,0,1);
+    if (grenades.blasts.length || grenades.items[0].pressure) throw Error('ghost pressure');
     const center=base[2];
     if (flash<center+10 || open>center*.20 ||
         held>center*.35 || Math.abs(closed-center)>1) {

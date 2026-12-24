@@ -5,7 +5,8 @@ import { GRID, EXTENT, GroundShade, SHADE_SPAN, PRESSURE_CELL, pressureField, la
 
 const V = THREE.Vector3;
 const bits = [64, 128];
-const PRESSURE_LIFE = 3.38;
+// Shared with PRESSURE_TICKS in skirmish/src/grenades.rs.
+const PRESSURE_LIFE = 203 / TICK_HZ;
 const WAKE_LIFE = .62;
 let field;
 
@@ -973,11 +974,11 @@ export class Grenades {
     for (const shadow of this.world.smokeShadows.volumes) shadow.w = 0;
     for (const item of this.items) if (item) {
       item.phase = 0;
-      if (item.pendingPath) { this.pathPool.push(item.pendingPath); item.pendingPath = null; }
+      if (item.pressure?.path) this.pathPool.push(item.pressure.path);
+      item.pressure = null;
       if (item.trail) item.trail.mesh.visible = false;
       item.body.visible = item.effect.visible = false;
     }
-    for (const blast of this.blasts) if (blast.path) this.pathPool.push(blast.path);
     this.holes.length = this.blasts.length = 0;
   }
 
@@ -1030,10 +1031,6 @@ export class Grenades {
     const effect = kind ? volume(!!this.touch,this.world.smokeShadows,this.lamps,this.fx.glows.length) : fireball(!!this.touch);
     this.scene.add(body, effect);
     return { body, effect, phase: 0 };
-  }
-
-  blast(start, age = 0, path = null) {
-    this.blasts.unshift({start: start.clone(), left: PRESSURE_LIFE-age, path});
   }
 
   // A first-person weapon and a remote avatar have different muzzle poses.
@@ -1132,13 +1129,8 @@ export class Grenades {
         el.removeAttribute('data-refill');
       }
     });
-    for (let i=this.blasts.length-1;i>=0;i--) {
-      const blast = this.blasts[i];
-      if ((blast.left-=dt)<=0) {
-        if (blast.path) this.pathPool.push(blast.path);
-        this.blasts.splice(i,1);
-      }
-    }
+    // Rebuild from snapshot phases, even on a repeated frame or late join.
+    this.blasts.length = 0;
     this.syncShots(info,rays);
     // Register every detonation before drawing any smoke, regardless of
     // player slot. The item indices still match the simulation's velocity array.
@@ -1159,12 +1151,12 @@ export class Grenades {
       item.flight = phase + (kind ? 90 : 108);
       body.visible = phase < 0;
       item.own = own;
-      effect.visible = phase > 0;
+      effect.visible = phase > 0 && (kind === 1 || phase <= 36);
       body.position.fromArray(info, at + 1);
       // A correction can cancel the throw or move the resting grenade.
-      if (item.pendingPath && (!phase || !item.origin.equals(body.position))) {
-        this.pathPool.push(item.pendingPath);
-        item.pendingPath = null;
+      if (item.pressure && (!phase || !item.pressure.start.equals(body.position))) {
+        if (item.pressure.path) this.pathPool.push(item.pressure.path);
+        item.pressure = null;
       }
       if (!phase) continue;
       if (phase < 0) {
@@ -1200,11 +1192,11 @@ export class Grenades {
             effect.position.copy(body.position);
             effect.position.y += 1.28;
             this.prepareSmoke(item, effect.position);
-          } else if (!kind && phase >= -3 - slot % 5 && !item.pendingPath &&
+          } else if (!kind && phase >= -3 - slot % 5 && !item.pressure &&
                      this.items.some((c,k)=>k%2 && c?.phase>0 &&
                        c.effect.position.distanceToSquared(body.position)<12*12)) {
-            item.origin = body.position.clone();
-            item.pendingPath = this.pressurePath({start:item.origin});
+            item.pressure = {start:body.position.clone()};
+            this.pressurePath(item.pressure);
           }
           const settle = 1-Math.exp(-22*dt);
           body.rotation.x += (Math.PI/2 + Math.PI*Math.floor(body.rotation.x/Math.PI) - body.rotation.x)*settle;
@@ -1216,11 +1208,11 @@ export class Grenades {
       effect.position.copy(body.position);
       if (first && age < .3) this.sfx.playAt(kind ? 'hiss' : 'blast',effect.position,kind ? -5 : 1);
       if (!kind) {
-        if (first && age < .25) {
-          this.fx.explode(effect.position);
-          this.blast(effect.position, age, item.pendingPath);
-          item.pendingPath = null;
-        }
+        if (first && age < .25) this.fx.explode(effect.position);
+        const pressure = item.pressure ??= {start:body.position.clone()};
+        pressure.age = age;
+        pressure.left = PRESSURE_LIFE-age;
+        if (pressure.left>0) this.blasts.push(pressure);
         effect.material.uniforms.age.value = age;
         continue;
       }
@@ -1294,12 +1286,14 @@ export class Grenades {
       // close the hole from the first one on the other side of this cloud.
       const [front, second] = u.waves.value;
       const times = u.waveTimes.value;
-      front.w = second.w = 0;
+      front.set(0,0,0,0);
+      second.set(0,0,0,0);
+      times.set(0,0,0,0);
       u.firstPath.value = u.secondPath.value = null;
       let closestEdge = 6, nextEdge = 6, floorEdge = 6;
       for (const h of this.blasts) {
-        const elapsed = PRESSURE_LIFE-h.left;
-        if (elapsed > age+dt) continue;
+        const elapsed = h.age;
+        if (elapsed > age) continue;
         // Air first leaks back along the floor and the compressed rim.
         // Only then does the displaced core collapse into the opening.
         const rim = 1-.06*ramp(elapsed,.16,2.3);
@@ -1377,7 +1371,7 @@ export class Grenades {
         if (count === 4) break;
         if (h.length<.001) continue;
         const elapsed = (info[1]-h.tick+1)/TICK_HZ;
-        if (elapsed>age+dt || elapsed<=0) continue;
+        if (elapsed>age || elapsed<=0) continue;
         const a = h.start, d = h.direction;
         const x=center.x-a.x, y=center.y-a.y, z=center.z-a.z;
         const along = Math.max(0,Math.min(x*d.x+y*d.y+z*d.z,h.length));
