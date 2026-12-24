@@ -834,6 +834,28 @@ mod tests {
     }
 
     #[test]
+    fn preview_matches_thrown_path_without_spending_inventory() {
+        for bit in [BTN_SMOKE, BTN_FRAG] {
+            for (yaw, pitch) in [(std::f32::consts::FRAC_PI_2, -0.18), (0.6, 0.35), (0.0, -1.2)] {
+                let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 7, players: 1 });
+                for _ in 0..25 {
+                    sim.step(&[Input::default()]);
+                }
+                let smoke = bit == BTN_SMOKE;
+                let mut path = Vec::new();
+                view::throw_path(&sim, 0, smoke, yaw, pitch, &mut path);
+                assert_eq!(players(&sim)[0].utility, (BTN_FRAG | BTN_SMOKE) as u32);
+                sim.step(&[Input::new(0.0, 0.0, bit, yaw, pitch)]);
+                assert!(!path.is_empty());
+                for point in path.as_chunks::<3>().0 {
+                    sim.step(&[Input::default()]);
+                    assert_eq!(players(&sim)[0].grenades[smoke as usize].pos, *point);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn thrown_smoke_replays_and_expires_without_damage() {
         let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 7, players: 1 });
         let input = Input::new(0.0, 0.0, BTN_SMOKE, 0.0, -0.6);

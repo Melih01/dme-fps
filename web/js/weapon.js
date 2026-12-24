@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { chamferBox, srgb } from './world.js';
+import { projectile } from './grenades.js';
 
 const VIEW_FOV = 52;
 const HIP = [new THREE.Vector3(0.108, -0.112, -0.48), new THREE.Vector3(0.095, -0.098, -0.44)];
@@ -369,10 +370,64 @@ export class WeaponView {
     this._fireHold = Math.max(this._fireHold, 0.2);
   }
 
-  throwUtility() {
+  throwUtility(bit) {
+    this._release = 0;
+    this._utility = bit;
     this._lowered = 1;
     this._sprint = 0;
     this._fireHold = .4;
+  }
+
+  showThrow(held, delta, active) {
+    if (!active) this._release = undefined;
+    const handActive = active && (held || this._release !== undefined);
+    this._guns[this._shown].visible = !handActive;
+    if (!handActive) {
+      if (this._throwRig) this._throwRig.visible = false;
+      this._drawTime = 0;
+      return;
+    }
+    if (!this._throwRig) {
+      const hand = this._throwRig = new THREE.Group();
+      this.rig.add(hand);
+      // Mirror the magazine grip. Both carry and open morphs use the same wrist.
+      const glove = this._hands[0]?.left.clone();
+      if (glove) {
+        glove.scale.x *= -1;
+        glove.rotation.set(0,0,0);
+        glove.position.set(0,.095,.092);
+        hand.add(glove);
+        this._throwGlove = glove;
+      } else {
+        this._buildArm(hand, [0,0,.03], [.15,-.17,.31], [0,0,0]);
+      }
+      this._canisters = [projectile(false), projectile(true)];
+      this._canisters.forEach((model,i) => {
+        model.scale.setScalar(i ? .432 : .332);
+        model.position.y = .012;
+        hand.add(model);
+      });
+    }
+    const hand = this._throwRig;
+    hand.visible = true;
+    const time = this._release;
+    this._drawTime = (this._drawTime || 0) + delta;
+    const ready = time === undefined ? smoothstep(this._drawTime,0,.22) : 1;
+    const swing = time === undefined ? 0 : smoothstep(time,0,.145);
+    const follow = time === undefined ? 0 : smoothstep(time,.11,.39);
+    const open = time === undefined ? 0 : smoothstep(time,.035,.12);
+    hand.position.set(.136 - .112*swing + .11*follow,
+      -.094 - .22*(1-ready) + .124*Math.sin(swing*Math.PI) - .25*follow + .003*Math.sin(this._drawTime*4),
+      -.387 + .08*(1-ready) - .18*swing + .16*follow);
+    hand.rotation.set(.13 - swing*.65 - follow*.55, -.24 + .45*swing, -.32 + .52*swing);
+    if (this._throwGlove) {
+      this._throwGlove.morphTargetInfluences[0] = 1-open;
+      this._throwGlove.morphTargetInfluences[1] = open;
+    }
+    this._canisters.forEach((model,i) => {
+      model.visible = (held || this._utility) === (i ? 128 : 64) && open < .45;
+    });
+    if (time !== undefined) this._release = time < .39 ? time + delta : undefined;
   }
 
   land(strength) {

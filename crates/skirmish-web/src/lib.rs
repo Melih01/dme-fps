@@ -146,6 +146,7 @@ struct Core {
     /// Outputs handed to JavaScript by pointer; valid until the next call.
     views_out: Vec<f32>,
     info_out: Vec<f32>,
+    path_out: Vec<f32>,
     packet_out: Vec<u8>,
 }
 
@@ -162,6 +163,7 @@ impl Core {
             scratch: None,
             views_out: Vec::new(),
             info_out: Vec::new(),
+            path_out: Vec::new(),
             packet_out: Vec::new(),
         }
     }
@@ -481,6 +483,28 @@ pub extern "C" fn sk_info() -> usize {
 #[no_mangle]
 pub extern "C" fn sk_info_ptr() -> *const f32 {
     with(|c| c.info_out.as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn sk_throw_path(smoke: u32, yaw: f32, pitch: f32) -> usize {
+    with(|c| {
+        c.path_out.clear();
+        match &c.mode {
+            Mode::Offline { sim, .. } => skirmish::view::throw_path(sim, 0, smoke != 0, yaw, pitch, &mut c.path_out),
+            Mode::Online(client) => {
+                if let (Some(s), Some(slot)) = (client.session(), client.slot()) {
+                    skirmish::view::throw_path(s.sim(), slot as u32, smoke != 0, yaw, pitch, &mut c.path_out);
+                }
+            }
+            Mode::Idle => {}
+        }
+        c.path_out.len()
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn sk_throw_path_ptr() -> *const f32 {
+    with(|c| c.path_out.as_ptr())
 }
 
 #[no_mangle]

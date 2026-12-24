@@ -54,6 +54,11 @@ export class Core {
     this.w.sk_process(delta);
   }
 
+  throwPath(smoke, yaw, pitch) {
+    const length = this.w.sk_throw_path(+smoke, yaw, pitch);
+    return new Float32Array(this.w.memory.buffer, this.w.sk_throw_path_ptr(), length);
+  }
+
   /// Interpolated views of live players: 9 floats per view (id, kind, position,
   /// rotation). The returned array is valid until the next call.
   views() {

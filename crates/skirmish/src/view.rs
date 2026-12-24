@@ -15,6 +15,7 @@
 //! speed, 30 view id, 31 ticks until the next shot.
 //! After all player records, each slot has 9 more values: inventory mask,
 //! then phase and xyz for frag and smoke respectively (negative = flying).
+//! The final two values per slot are squared flight speeds for impact audio.
 
 use crate::{Match, Player, Skirmish, FRAG_LIMIT, WEAPON_TABLE};
 use sim_core::Sim;
@@ -42,7 +43,8 @@ pub fn info(sim: &Sim<Skirmish>) -> Vec<f32> {
     let m = world.frame.res::<Match>();
     let players = sim.config().players as usize;
     let utility = HEADER + players * STRIDE;
-    let mut out = vec![0.0; utility + players * 9];
+    let speeds = utility + players * 9;
+    let mut out = vec![0.0; speeds + players * 2];
     out[..HEADER].copy_from_slice(&[
         players as f32,
         m.tick as f32,
@@ -104,7 +106,28 @@ pub fn info(sim: &Sim<Skirmish>) -> Vec<f32> {
             let i = offset + 1 + kind * 4;
             out[i] = g.phase as f32;
             out[i + 1..i + 4].copy_from_slice(&g.pos);
+            out[speeds + slot * 2 + kind] = g.speed_squared();
         }
     }
     out
+}
+
+/// Sample a disposable copy using the actual fuse, static colliders and quantized aim.
+/// The last point is the detonation. The simulation and rollback state are untouched.
+pub fn throw_path(sim: &Sim<Skirmish>, slot: u32, smoke: bool, yaw: f32, pitch: f32, out: &mut Vec<f32>) {
+    let world = &sim.world;
+    let Some((_, p)) = world.frame.iter::<Player>().find(|(_, p)| p.slot == slot && p.respawn == 0) else { return };
+    let Some(body) = world.physics.body(p.body) else { return };
+    let t = body.translation();
+    let aim = crate::Input::new(0.0, 0.0, 0, yaw, pitch);
+    let dir = crate::direction(aim.yaw_radians(), aim.pitch_radians());
+    let kind = usize::from(smoke);
+    let mut g = crate::Grenade::throw(Vec3::new(t.x, t.y + crate::EYE_Y, t.z), dir, kind);
+    while g.phase < 0 {
+        g.advance(world, kind);
+        out.extend_from_slice(&g.pos);
+        if g.speed_squared() == 0.0 {
+            break;
+        }
+    }
 }

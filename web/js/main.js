@@ -74,7 +74,9 @@ const sfx = new Audio();
 sfx.volume = settings.volume;
 const hud = new Hud($('hud'));
 const touch = isTouch ? new Touch($('touch')) : null;
-const grenades = new Grenades(scene, world, fx, touch);
+const grenades = new Grenades(scene, world, fx, touch, sfx);
+const utilityKey = code => code === 'KeyG' ? BTN.frag : code === 'KeyH' ? BTN.smoke : 0;
+if (touch) touch.onUtility = (bit, action) => grenades.input(bit, action);
 document.body.classList.toggle('touch', isTouch);
 
 let composer = null;
@@ -186,10 +188,16 @@ let aimLatched = false;
 window.addEventListener('keydown', (event) => {
   if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
   keys.add(event.code);
+  if (!touch && playing && !paused && !event.repeat && document.pointerLockElement === canvas) {
+    grenades.input(utilityKey(event.code), 'hold');
+  }
   if (event.code === 'Tab' || event.code === 'Space') event.preventDefault();
 });
-window.addEventListener('keyup', (event) => keys.delete(event.code));
-window.addEventListener('blur', () => { keys.clear(); mouseButtons = 0; });
+window.addEventListener('keyup', (event) => {
+  keys.delete(event.code);
+  if (!touch) grenades.input(utilityKey(event.code), 'release');
+});
+window.addEventListener('blur', () => { keys.clear(); mouseButtons = 0; grenades.cancel(); touch?.reset(); });
 // Buttons are read from `event.buttons` (the full set held), not from which button changed: a
 // second button pressed while another is held ("chorded") arrives as a pointermove, not as a
 // pointerdown, and some browsers/devices skip the matching mousedown, so counting single
@@ -252,7 +260,7 @@ function readInput() {
     const scale = settings.touch * lerp(1, 0.5, weapon.aim);
     look.x += delta.x * scale;
     look.y += delta.y * scale;
-    let buttons = touch.buttons | touch.takeUtility();
+    let buttons = touch.buttons;
     if (touch.sprinting) buttons |= BTN.sprint;
     return [touch.move.x, touch.move.y, buttons];
   }
@@ -263,8 +271,6 @@ function readInput() {
   if (mouseButtons & 1) buttons |= BTN.fire;
   if (settings.aimToggle ? aimLatched : (mouseButtons & 2)) buttons |= BTN.aim;
   if (key('KeyR')) buttons |= BTN.reload;
-  if (key('KeyG')) buttons |= BTN.frag;
-  if (key('KeyH')) buttons |= BTN.smoke;
   if (key('ShiftLeft') || key('ShiftRight')) buttons |= BTN.sprint;
   if (key('KeyQ') || key('Digit1') || key('Digit2')) buttons |= BTN.swap;
   return [key('KeyD') - key('KeyA'), key('KeyS') - key('KeyW'), buttons];
@@ -353,6 +359,7 @@ function leaveMatch() {
 }
 
 function openPause() {
+  grenades.cancel();
   if (!playing) return;
   paused = true;
   $('pause').hidden = false;
@@ -481,6 +488,10 @@ const tmp = { a: new THREE.Vector3(), b: new THREE.Vector3(), q: new THREE.Quate
 
 function play(delta) {
   const input = readInput();
+  if (grenades.held || grenades.queued) {
+    input[2] &= BTN.sprint | BTN.jump;
+    if (grenades.queued && grenades.ready) input[2] |= grenades.queued;
+  }
   yaw = wrap(yaw - look.x, 0, TAU);
   pitch = clamp(pitch - look.y, -PITCH_LIMIT, PITCH_LIMIT);
   const turned = look;
@@ -543,10 +554,14 @@ function play(delta) {
   localAlive = alive;
 
   events(info, players, local);
-  if (grenades.update(info, local, delta)) weapon.throwUtility();
+  const thrown = grenades.update(info, local, delta);
+  if (thrown) weapon.throwUtility(thrown);
   updateAvatars(delta, info, players, local);
   updateCamera(delta, info, me, alive, input[2], turned, input[1] < 0);
   updateHud(delta, info, players, local, me, alive);
+  weapon.showThrow(grenades.held || grenades.queued, delta, alive && !paused);
+  // The WASM preview can grow memory. Read it after consuming this frame's views.
+  grenades.preview(core, camera, yaw, pitch, delta);
 }
 
 /// Derives events from counter increments: shots, hits, damage, deaths.

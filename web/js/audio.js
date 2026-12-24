@@ -1,4 +1,4 @@
-// Sounds: all generated procedurally in the browser (no audio files). Local sounds play flat;
+// Grenade samples and procedural sounds. Local sounds play flat;
 // opponents' gunshots and footsteps play in 3D. Counterpart of `audio.gd`.
 const RATE = 32000;
 
@@ -35,6 +35,13 @@ export class Audio {
       respawn: this._blip([520, 780, 1040], 0.3, 0.3),
       impact: this._ricochet(),
     };
+    for (const name of ['pin', 'throw', 'bounce', 'blast', 'hiss']) {
+      const url = new URL('../audio/' + name + '.mp3', import.meta.url);
+      url.search = new URL(import.meta.url).search;
+      fetch(url).then(r => r.arrayBuffer()).then(data => this.context.decodeAudioData(data))
+        .then(sample => { this.buffers[name] = sample; })
+        .catch(err => console.warn('Audio unavailable', name, err));
+    }
     const ambience = this.context.createBufferSource();
     ambience.buffer = this._wind();
     ambience.loop = true;

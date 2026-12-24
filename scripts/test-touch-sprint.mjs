@@ -11,6 +11,16 @@ function send(type, x, y, pointerId = 1, b) {
     clientX: 140 + x * 80 * touch.scale, clientY: 300 + y * 80 * touch.scale});
 }
 const move = (x, y) => send('pointermove', x, y);
+const actions = [];
+touch.onUtility = (bit, action) => actions.push([bit, action]);
+send('pointerdown', 0, 0, 3, 'smoke');
+send('pointermove', 1, 1, 3);
+assert.ok(touch.takeLook().x > 0);
+assert.equal(touch.buttons & 192, 0);
+send('pointercancel', 1, 1, 3);
+send('pointerdown', 0, 0, 4, 'frag');
+send('pointerup', 0, 0, 4);
+assert.deepEqual(actions, [[128, 'hold'], [128, 'cancel'], [64, 'hold'], [64, 'release']]);
 send('pointerdown', 0, 0);
 move(0, -.6);
 assert.equal(touch.sprinting, false);

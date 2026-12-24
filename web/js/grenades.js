@@ -88,26 +88,73 @@ function volume(mobile) {
   return new THREE.Mesh(geometry, material);
 }
 
-function projectile(smoke) {
+export function projectile(smoke) {
   const group = new THREE.Group();
   const part = (shape, color, y) => {
     const mesh = new THREE.Mesh(shape, new THREE.MeshStandardMaterial({color, roughness: .54, metalness: .33}));
     mesh.position.y = y;
     group.add(mesh);
   };
-  part(smoke ? new THREE.CylinderGeometry(.067,.067,.22,12) : new THREE.DodecahedronGeometry(.105,1),
+  part(smoke ? new THREE.CylinderGeometry(.067,.067,.22,24) : new THREE.DodecahedronGeometry(.105,2),
     smoke ? 0x879292 : 0x465131, 0);
   part(new THREE.CylinderGeometry(.043,.049,.055,8), 0x282828, .125);
   part(new THREE.BoxGeometry(.035,.19,.035), 0x494641, .06);
   group.children[2].position.x = .076;
-  part(new THREE.CylinderGeometry(smoke ? .069 : .104,smoke ? .069 : .104,.026,12),
+  part(new THREE.CylinderGeometry(smoke ? .069 : .106,smoke ? .069 : .106,.021,48),
     smoke ? 0xa5dbe1 : 0xf5a331, .006);
+  part(new THREE.CylinderGeometry(.046,.046,.014,12),0x87847b,.151);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(.029,.004,6,20),group.children[4].material);
+  ring.position.set(-.047,.125,.018);
+  group.add(ring);
+  part(new THREE.BoxGeometry(.114,.012,.037),0x635e50,.166);
+  group.children.at(-1).position.x = .025;
+  if (smoke) {
+    for (const y of [-.1,.1]) part(new THREE.CylinderGeometry(.071,.071,.012,16),0x353735,y);
+  } else {
+    for (const y of [-.055,.055]) part(new THREE.CylinderGeometry(.092,.092,.009,24),0x313627,y);
+  }
+  // Stencilled identification and worn paint on the close-up shell.
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#e1dfd8';
+  ctx.fillRect(0,0,512,256);
+  ctx.fillStyle = '#272725';
+  ctx.font = 'bold 19px monospace';
+  ctx.textAlign = 'center';
+  for (const x of [64,192,320,448]) {
+    ctx.fillText(smoke ? 'SMOKE' : 'FRAG',x,91);
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText(smoke ? 'S-14  /  02' : 'F-06  /  01',x,108);
+    ctx.font = 'bold 19px monospace';
+  }
+  const pixels = ctx.getImageData(0,0,512,256);
+  for (let i=0; i<pixels.data.length; i+=4) {
+    const grain = Math.random()*42-21;
+    for (let j=0;j<3;j++) pixels.data[i+j] += grain;
+  }
+  ctx.putImageData(pixels,0,0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  group.children[0].material.map = texture;
   return group;
 }
 
 export class Grenades {
-  constructor(scene, world, fx, touch) {
-    Object.assign(this, {scene, world, fx, touch});
+  constructor(scene, world, fx, touch, sfx) {
+    Object.assign(this, {scene, world, fx, touch, sfx});
+    this.guide = new THREE.Group();
+    const paint = new THREE.MeshBasicMaterial({toneMapped:false, transparent:true, depthWrite:false, depthTest:false, fog:false});
+    this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(1,8,5), paint, 110);
+    this.dots.frustumCulled = false;
+    this.marker = new THREE.Mesh(new THREE.RingGeometry(.29,.34,40),paint);
+    this.marker.rotation.x = -Math.PI/2;
+    this.dots.renderOrder = this.marker.renderOrder = 100;
+    paint.side = THREE.DoubleSide;
+    this.guide.add(this.dots, this.marker);
+    scene.add(this.guide);
+    this.cancel();
     this.items = [];
     this.holes = [];
     this.controls = ['frag','smoke'].map((name,i) => {
@@ -120,7 +167,49 @@ export class Grenades {
     });
   }
 
+  cancel() {
+    this.held = this.queued = 0;
+    this.guide.visible = false;
+  }
+
+  input(bit, action) {
+    if (!bit) return;
+    if (action === 'hold') {
+      if (this.held || this.queued || !(this.previousMask & bit) || !this.available) return;
+      this.held = bit;
+      this.refresh = 0;
+      this.sfx.play('pin', -6);
+    } else if (bit === this.held) {
+      this.cancel();
+      if (action === 'release') this.queued = bit;
+    }
+  }
+
+  preview(core, camera, yaw, pitch, delta) {
+    this.guide.visible = !!this.held;
+    if (!this.held || (this.refresh -= delta) > 0) return;
+    this.refresh = 1 / 30;
+    const path = core.throwPath(this.held === 128, yaw, pitch);
+    if (!path.length) { this.guide.visible = false; return; }
+    this.dots.material.color.setHex(this.held === 128 ? 0x91edff : 0xffb543);
+    const m = new THREE.Matrix4(), p = new V();
+    let count = 0;
+    for (let i = 0; i < path.length; i += 3) {
+      p.fromArray(path, i);
+      const distance = camera.position.distanceTo(p);
+      if (distance < .7) continue;
+      const size = Math.max(.008, distance * .008);
+      this.dots.setMatrixAt(count++, m.makeScale(size,size,size).setPosition(p));
+    }
+    this.dots.count = count;
+    this.dots.instanceMatrix.needsUpdate = true;
+    this.marker.position.copy(p);
+    this.marker.position.y += .035;
+  }
+
   reset() {
+    this.cancel();
+    this.previousMask = 0;
     for (const item of this.items) if (item) {
       item.phase = 0;
       item.body.visible = item.effect.visible = false;
@@ -149,6 +238,10 @@ export class Grenades {
     const mask = info[base + local * 9];
     const thrown = (this.previousMask ?? 0) & ~mask;
     this.previousMask = mask;
+    const me = HEADER + local * STRIDE;
+    this.available = !info[3] && info[me + 6] === 0 && info[me + 14] === 0;
+    this.ready = this.available && info[me + 31] === 0;
+    if (!this.available || !((this.held || this.queued) & mask)) this.cancel();
     this.controls.forEach((el,i) => el.classList.toggle('spent', !(mask & bits[i])));
     for (let i = this.holes.length - 1; i >= 0; i--) {
       if ((this.holes[i].left -= dt) <= 0) this.holes.splice(i,1);
@@ -161,17 +254,32 @@ export class Grenades {
       const item = this.items[j] ??= this.create(kind);
       const {body, effect} = item;
       const first = item.phase <= 0;
+      const previous = item.phase;
       item.phase = phase;
-      body.visible = phase < 0;
+      const own = Math.floor(j / 2) === local;
+      // The first-person glove still carries the shell during the first four ticks.
+      const flight = phase + (kind ? 90 : 108);
+      body.visible = phase < 0 && (!own || flight >= 4);
       effect.visible = phase > 0;
       if (!phase) continue;
       body.position.fromArray(info, at + 1);
       if (phase < 0) {
+        const speed2 = info[base + info[0] * 9 + j];
+        if (previous >= 0) {
+          if (own) this.sfx.play('throw', -3);
+          else this.sfx.playAt('throw',body.position,-6);
+          item.lastBounce = -200;
+        } else if (phase - item.lastBounce >= 6 && phase > previous && item.speed2 > 4 && speed2 < item.speed2 * .65) {
+          item.lastBounce = phase;
+          this.sfx.playAt('bounce',body.position,Math.max(-22,-5 + 10*Math.log10(item.speed2/180)),kind ? 1.16 : .95);
+        }
+        item.speed2 = speed2;
         body.rotation.set(phase*.18, phase*.07, phase*.11);
         continue;
       }
       const age = phase / TICK_HZ;
       effect.position.copy(body.position);
+      if (first && age < .3) this.sfx.playAt(kind ? 'hiss' : 'blast',effect.position,kind ? -5 : 1);
       if (!kind) {
         if (first && age < .25) {
           this.fx.explode(effect.position);

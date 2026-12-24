@@ -11,6 +11,11 @@ pub(super) struct Grenade {
 }
 
 impl Grenade {
+    pub(super) fn speed_squared(&self) -> f32 {
+        let v = Vec3::from_array(self.vel);
+        v.dot(v)
+    }
+
     pub fn throw(eye: Vec3, dir: Vec3, kind: usize) -> Self {
         let velocity = dir * 14.0 + Vec3::new(0.0, 3.2, 0.0);
         Self { pos: eye.to_array(), vel: velocity.to_array(), phase: if kind == 0 { -108 } else { -90 } }

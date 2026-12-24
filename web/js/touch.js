@@ -11,7 +11,7 @@ export class Touch {
     this.sprinting = false;
     this._runHeld = false;
     this.buttons = 0;
-    this._utility = 0;
+    this.onUtility = () => {};
     this.scoresOn = false;
     /// UI scale (see `--ui-scale`): touch coordinates are converted to UI units with it.
     this.scale = 1;
@@ -37,6 +37,9 @@ export class Touch {
     for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
       root.addEventListener(type, (event) => this._pointer(event), { passive: false });
     }
+    root.addEventListener('lostpointercapture', event => {
+      if (event.pointerId === this._utilityId) this._pointer(event);
+    });
     root.addEventListener('contextmenu', (event) => event.preventDefault());
   }
 
@@ -47,14 +50,9 @@ export class Touch {
     return look;
   }
 
-  takeUtility() {
-    const mask = this._utility;
-    this._utility = 0;
-    return mask;
-  }
-
   reset() {
-    this._utility = 0;
+    this._utilityId = null;
+    this._lookLast = null;
     this._stick = null;
     this._lookId = null;
     this._held.clear();
@@ -74,7 +72,13 @@ export class Touch {
       if (name === 'pause') { this.onPause(); return; }
       if (name === 'scores') { this.scoresOn = !this.scoresOn; return; }
       if (name) {
-        if (name === 'smoke' || name === 'frag') this._utility |= BTN[name];
+        if (name === 'smoke' || name === 'frag') {
+          if (this._utilityId != null && this._held.has(this._utilityId)) return;
+          this._utilityId = id;
+          this.onUtility(BTN[name], 'hold');
+          if (event.isTrusted) event.target.setPointerCapture(id);
+          this._lookLast = { id, x: event.clientX, y: event.clientY };
+        }
         this._held.set(id, name);
         if (name === 'aim') this._aimOn = !this._aimOn;
         if (name === 'fire') this._lookLast = { id, x: event.clientX, y: event.clientY };
@@ -98,6 +102,10 @@ export class Touch {
       if (this._stick && this._stick.id === id) this._stick = null;
       if (this._lookId === id) this._lookId = null;
       if (this._lookLast && this._lookLast.id === id) this._lookLast = null;
+      if (id === this._utilityId) {
+        this.onUtility(BTN[this._held.get(id)], event.type === 'pointerup' ? 'release' : 'cancel');
+        this._utilityId = null;
+      }
       this._held.delete(id);
     }
     this._render();
@@ -105,7 +113,7 @@ export class Touch {
 
   _render() {
     this.buttons = this._aimOn ? BTN.aim : 0;
-    for (const name of this._held.values()) if (name !== 'aim') this.buttons |= BTN[name] ?? 0;
+    for (const name of this._held.values()) if (!['aim','frag','smoke'].includes(name)) this.buttons |= BTN[name] ?? 0;
     if (this._stick) {
       let dx = (this._stick.nx - this._stick.x) / (STICK_RADIUS * this.scale);
       let dy = (this._stick.ny - this._stick.y) / (STICK_RADIUS * this.scale);
