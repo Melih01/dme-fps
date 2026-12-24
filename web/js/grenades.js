@@ -80,6 +80,8 @@ function volume(mobile, shadows, lamps, flashCount) {
     uniforms: {
       noiseMap: { value: noiseVolume() }, age: { value: 0 },
       growth: { value: new THREE.Vector4(.5,.25,1,0) },
+      current: { value: new THREE.Vector4(0,0,0,0) },
+      coarseOffset: { value: new V() }, fineOffset: { value: new V() },
       motion: { value: new THREE.Vector4(.47,.36,.17,.93) },
       lampMap: { value: lamps.map }, lampOrigin: { value: lamps.origin }, lampScale: { value: lamps.scale },
       fillMap: { value: fill }, sunDir: { value: new V() },
@@ -271,7 +273,8 @@ function volume(mobile, shadows, lamps, flashCount) {
       uniform sampler3D noiseMap, fillMap, firstPath, secondPath;
       uniform float age;
       uniform vec3 sunDir;
-      uniform vec4 drift, outlet, motion;
+      uniform vec4 drift, outlet, motion, current;
+      uniform vec3 coarseOffset, fineOffset;
       uniform vec4 cuts[4], waves[2], waveTimes;
       uniform vec3 seed, heads[4];
       uniform vec4 tracks[4];
@@ -369,7 +372,23 @@ function volume(mobile, shadows, lamps, flashCount) {
         // magnifying every mature fold from the canister at ignition.
         parcel *= 1.-.43*growth.z;
         vec3 axis = parcel.xzy * vec3(.075,.075,.06) + seed;
-        vec4 a0 = texture(noiseMap,axis+vec3(.016,.009,-.066)*clock);
+        // Trace the large folds along a recirculating ring. The rising
+        // core feeds an outward crown and a descending outer curtain.
+        vec2 plane = parcel.xz;
+        float radius = max(.1,length(plane));
+        vec2 ringUV = vec2(radius-1.82,parcel.y-.58);
+        float speed = current.w*(.48+.52*shelter)/(1.+.23*dot(ringUV,ringUV));
+        vec3 velocity = vec3(plane*(ringUV.y/radius),-ringUV.x)*speed;
+        velocity.z *= smoothstep(-1.32,-.52,local.y);
+        vec3 shift = velocity*vec3(.075,.075,.06);
+        vec3 base = axis+coarseOffset;
+        vec4 a0 = texture(noiseMap,base-shift*current.x);
+        if (current.w>0.) {
+          vec4 other = texture(noiseMap,base-shift*current.y);
+          a0 = mix(a0,other,current.z);
+          // Restore contrast when decorrelated parcels meet halfway.
+          a0 += (a0-vec4(.5,.5,.5,.68))*(.95*current.z*(1.-current.z));
+        }
         vec3 eddy = a0.rgb-.5;
         // Follow the tracer head along a finite segment. Use the largest
         // displacement so that overlapping bursts never add light or rims.
@@ -437,7 +456,7 @@ function volume(mobile, shadows, lamps, flashCount) {
           vec2 turn = 2.*spin*(vec2(rel.y,-rel.x)-spin*rel)/(1.+spin*spin);
           bent = parcel+vec3(dir.x*turn.x,turn.y,dir.y*turn.x);
         }
-        vec3 uv = (flow-diverted)*.151 + eddy*.103 + vec3(.014,-.093,.006)*clock;
+        vec3 uv = (flow-diverted)*.151 + eddy*.103 + fineOffset;
         vec4 a1 = texture(noiseMap,uv);
         float f = texture(noiseMap,uv*4.24 + (a1.rgb-.5)*.145 - vec3(0.,.091,0.)*clock).a;
         // Blend densities, not coordinates of two opposing rotations.
@@ -536,6 +555,11 @@ function volume(mobile, shadows, lamps, flashCount) {
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
                    + vec3(.05,.028,.012)*field.g*sky;
+        // Cool sky fills the exposed shoulders in shade. Keep the warm
+        // bounce at ground level, and preserve enclosed interiors.
+        float skylit = (1.-field.g)*field.b;
+        color += skylit*(vec3(-.010,.002,.012) + (sky-.42)*vec3(.019,.030,.045));
+        color = max(vec3(0.),color);
         // Forward scattering peaks on sunlit, optically thin folds.
         float mu = max(0.,sunAngle);
         color += vec3(.37,.25,.14)*(mu*mu*mu*mu)*sun*transmission
@@ -1225,7 +1249,21 @@ export class Grenades {
       const fade = ramp(age,11,14);
       const opacityAtAge = (1-fade)*ramp(age,0,.095);
       const pulse = 1-Math.exp(-5.3*age);
-      const clock = .72*pulse + .21*age + .401*Math.max(0,age-.84);
+      // Offset the two backtraces by half a cycle. A trace is only
+      // restarted while its weight is zero, bounding texture stretch.
+      const flowAge = Math.max(0,age-.75);
+      const frequency = .36;
+      const turns = flowAge*frequency + .23*center.x + .37*center.z;
+      const cycle = turns-Math.floor(turns);
+      const alt = cycle<.5 ? cycle+.5 : cycle-.5;
+      const blend = ramp(Math.abs(2*cycle-1),0,1);
+      const circulation = ramp(age,.75,1.8)*(1-.7*fade);
+      u.current.value.set((cycle-.5)/frequency,(alt-.5)/frequency,blend,1.31*circulation);
+      const clock = .72*pulse + .21*age + .401*Math.max(0,age-.84) - .14*Math.max(0,age-1.28);
+      // Let the carrier keep moving while the ring loses energy at expiry.
+      const carry = Math.max(0,clock-1.28);
+      u.coarseOffset.value.set(.016*clock+.005*carry,.009*clock+.006*carry,-.066*clock+.030*carry);
+      u.fineOffset.value.set(.014*clock+.021*carry,-.093*clock+.019*carry,.006*clock+.007*carry);
       u.motion.value.set(pulse,clock,1-Math.exp(-1.55*age),opacityAtAge*(1-.63*fade));
       const wind = .34*THREE.MathUtils.smoothstep(age,.45,10.5)+.94*fade;
       const drift = u.drift.value.set(wind,.85*fade,-.42*wind,fade);
