@@ -136,9 +136,19 @@ function volume(mobile, shadows, lamps, flashCount) {
         vec3 cell = (local/EXTENT+.5)/CELL_UV;
         for (int i=0;i<28;i++) {
           if (i>=steps) break;
-          if (any(lessThan(cell,vec3(0.))) || any(greaterThanEqual(cell,vec3(1./CELL_UV)))) break;
-          float sky = texelFetch(fillMap,ivec3(cell),0).b;
-          if (sky>0. && sky<.01) return 0.;
+          if (any(lessThan(cell,vec3(0.))) || any(greaterThanEqual(cell,vec3(1./CELL_UV)))) {
+            // The emitter can be outside this cloud. Continue the segment
+            // through the yard occupancy already stored in the lamp atlas.
+            vec3 world = modelMatrix[3].xyz+(cell*CELL_UV-.5)*EXTENT;
+            vec3 uv = (world-lampOrigin)*lampScale;
+            if (all(greaterThanEqual(uv,vec3(0.))) && all(lessThan(uv,vec3(1.)))) {
+              ivec3 at = ivec3(uv*vec3(textureSize(lampMap,0)));
+              if (texelFetch(lampMap,at,0).a>.5) return 0.;
+            }
+          } else {
+            float sky = texelFetch(fillMap,ivec3(cell),0).b;
+            if (sky>0. && sky<.01) return 0.;
+          }
           cell += stepGrid;
         }
         return 1.;
