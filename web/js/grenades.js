@@ -69,7 +69,7 @@ function slices(layers, segments = 1) {
   return geometry;
 }
 
-function volume(mobile) {
+function volume(mobile, shadows) {
   const fill = new THREE.Data3DTexture(new Uint8Array(4 * GRID ** 3), GRID, GRID, GRID);
   fill.minFilter = fill.magFilter = THREE.LinearFilter;
   fill.unpackAlignment = 1;
@@ -82,6 +82,8 @@ function volume(mobile) {
       fillMap: { value: fill }, sunDir: { value: new V() },
       waveTimes: { value: new THREE.Vector4() },
       glow: { value: new THREE.Vector4(0,0,0,0) },
+      plumes: { value: shadows.volumes }, plumeOpacity: { value: shadows.opacity },
+      band: { value: 0 }, join: { value: new THREE.Vector4(0,0,0,0) },
       heads: { value: Array.from({length:4}, () => new V()) },
       seed: { value: new V() }, drift: { value: new THREE.Vector4(0,0,0,0) },
       waves: { value: [new THREE.Vector4(0,0,0,0),new THREE.Vector4(0,0,0,0)] },
@@ -97,7 +99,9 @@ function volume(mobile) {
       varying vec3 visibility;
       varying float forwardScatter;
       varying vec2 innerLight;
-      uniform float age;
+      varying float sunlight;
+      uniform float age, band;
+      uniform vec4 join, plumes[4], plumeOpacity;
       precision highp sampler3D;
       uniform sampler3D fillMap;
       uniform vec4 waves[2], waveTimes, glow;
@@ -132,14 +136,15 @@ function volume(mobile) {
       void main(){
         // The first pressure pulse expands quickly, then loses momentum.
         spread = 1.0 - exp(-5.9 * age);
-        float depth = (float(gl_InstanceID) + .5) * 2.0 / LAYERS - 1.0;
+        float depth = (float(gl_InstanceID) + band + .5) * 2.0 / LAYERS - 1.0;
         // Rotating in place must not move the sampling planes through
         // stationary smoke. Face the eye from the plume's centre. Inside
         // the near volume blend back to view slices to avoid grazing rays.
         vec3 eye = cameraPosition - modelMatrix[3].xyz;
-        float distanceToEye = length(eye);
+        vec3 jointEye = eye-join.xyz;
+        float distanceToEye = length(jointEye);
         vec3 back = vec3(0.,0.,1.) * mat3(viewMatrix);
-        vec3 axis = eye/max(.001,distanceToEye);
+        vec3 axis = jointEye/max(.001,distanceToEye);
         float weight = smoothstep(2.9,5.1,distanceToEye)*smoothstep(-.25,.17,dot(back,axis));
         vec3 n = normalize(mix(back,axis,weight));
         // Integrate only the part of this slab in front of the eye.
@@ -147,8 +152,15 @@ function volume(mobile) {
         // optical depth continuously instead of dropping a whole layer.
         float extent = max(.001,4.95*spread);
         float nearLimit = (dot(eye,n) + 1.12*(1.-spread)*n.y - .055)/extent;
-        coverage = clamp(.5+.5*LAYERS*(nearLimit-depth),0.,1.);
-        depth -= (1.-coverage)/LAYERS;
+        // Split touching clouds along the same depth intervals. Only
+        // stretch intervals along the view direction, never across it.
+        float shift = dot(join.xyz,n)/extent;
+        float stepScale = 1.+abs(shift);
+        depth = depth*stepScale+shift;
+        float lo = max(-1.,depth-stepScale/LAYERS);
+        float hi = min(min(1.,nearLimit),depth+stepScale/LAYERS);
+        coverage = max(0.,.5*LAYERS*(hi-lo));
+        depth = clamp(.5*(lo+hi),-1.,1.);
         // Shorter intervals by the eye smooth the foreground silhouette.
         // Warp both endpoints, preserving total thickness along the ray.
         float limit = clamp(nearLimit,-1.,1.);
@@ -164,6 +176,25 @@ function volume(mobile) {
         local = right*offset.x + cross(n,right)*offset.y + n*offset.z;
         local.y -= 1.12 * (1.0-spread);
         vec3 uv = local/EXTENT+.5;
+        // Another plume can intercept the sun before it reaches this
+        // fold. Reuse the ground-shadow volumes and their blast response.
+        sunlight = 1.;
+        if (plumes[1].w>0. && coverage>0.) {
+          vec4 opacity = plumeOpacity;
+          for (int j=0;j<4;j++) {
+            vec4 cloud = plumes[j];
+            if (cloud.w<=0.) break;
+            vec3 center = cloud.xyz-modelMatrix[3].xyz;
+            float separate = smoothstep(1.,3.,length(center));
+            vec3 delta = center-local;
+            float t = max(0.,dot(delta,sunDir));
+            vec3 d = delta-t*sunDir;
+            d.y *= 1.45;
+            float shade = 1.-smoothstep(.09,1.03,dot(d,d)/(cloud.w*cloud.w));
+            sunlight *= 1.-.64*shade*opacity.x*separate*smoothstep(.2,2.6,t);
+            opacity = opacity.yzwx;
+          }
+        }
         vec3 ray = local-eye;
         float mu = max(0.,dot(ray,sunDir)/max(.001,length(ray)));
         forwardScatter = mu*mu*mu*mu;
@@ -182,7 +213,7 @@ function volume(mobile) {
           float light = texture(fillMap,uv+d.xyz).g + texture(fillMap,uv-d.xyz).g
                       + texture(fillMap,uv+d.yxz).g + texture(fillMap,uv-d.yxz).g
                       + texture(fillMap,uv+d.yzx).g + texture(fillMap,uv-d.yzx).g;
-          innerLight.y = nearEye*(.25*cell.g+.125*light);
+          innerLight.y = nearEye*sunlight*(.25*cell.g+.125*light);
         }
         vec3 radial = local + vec3(0.,1.28,0.);
         float delay = here*(255./32.) - length(radial);
@@ -205,6 +236,7 @@ function volume(mobile) {
       varying vec3 visibility;
       varying float forwardScatter;
       varying vec2 innerLight;
+      varying float sunlight;
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
@@ -379,7 +411,7 @@ function volume(mobile) {
         // Sunlight reaches the inner face exposed by the blast.
         transmission = mix(transmission,1.,min(exposed,1.));
         float folds = (a1.a-shade)*.38 + (f-.67)*.22 + (a0.a-.67)*.22;
-        float sun = field.g * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
+        float sun = field.g * sunlight * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
         // Broad overhead occlusion follows the moving heads, independently
         // of the directional sunlight that grazes their fine detail.
         float roof = plume(deformed+vec3(0.,.37,0.)) + (.68-a0.a)*.52;
@@ -406,7 +438,85 @@ function volume(mobile) {
         #include <colorspace_fragment>
       }`,
   });
-  return new THREE.Mesh(geometry, material);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.userData.layers = layers;
+  mesh.userData.bandSize = 2;
+  mesh.userData.segments = mobile ? 14 : 24;
+  return mesh;
+}
+
+// A single draw remains the fast path for an isolated cloud. In a shared
+// volume, interleave layers instead of sorting whole translucent meshes
+// by their centres (which flips the entire intersection when looking around).
+function weave(mesh, active) {
+  const {layers,bandSize} = mesh.userData;
+  const material = mesh.material;
+  if (active && !mesh.children.length) {
+    const slice = slices(bandSize,mesh.userData.segments);
+    for (let i=0;i<layers;i+=bandSize) {
+      const part = i ? new THREE.Mesh(slice,material) : mesh;
+      part.boundingSphere = new THREE.Sphere(new V(),5);
+      part.onBeforeRender = () => {
+        material.uniforms.band.value = i;
+        material.uniformsNeedUpdate = true;
+      };
+      if (i) mesh.add(part);
+    }
+  }
+  mesh.geometry.instanceCount = active ? bandSize : layers;
+  for (const part of mesh.children) part.visible = active;
+  if (!active && mesh.boundingSphere) {
+    mesh.boundingSphere.center.set(0,0,0);
+    mesh.boundingSphere.radius = 5;
+  }
+}
+
+// Give each slice its own depth for the transparent pass, retaining
+// normal depth sorting against tracers, explosions and unrelated clouds.
+function sortBands(clouds,camera) {
+  const m = camera.matrixWorld.elements;
+  for (let i=0;i<clouds.length;i++) {
+    const mesh = clouds[i];
+    const join = mesh.material.uniforms.join.value;
+    if (!join.w) continue;
+    const count = mesh.userData.layers/mesh.userData.bandSize;
+    const span = 4.95 + Math.abs(join.x*m[8]+join.y*m[9]+join.z*m[10]);
+    for (let j=0;j<count;j++) {
+      const bound = (j ? mesh.children[j-1] : mesh).boundingSphere;
+      const z = span*((j+.5)*2/count-1)+i*.001;
+      bound.center.set(join.x+m[8]*z,join.y+m[9]*z,join.z+m[10]*z);
+      bound.radius = 5+bound.center.length();
+    }
+  }
+}
+
+function spatialOrder(a,b) {
+  return a.position.x-b.position.x || a.position.z-b.position.z || a.position.y-b.position.y
+    || a.material.uniforms.age.value-b.material.uniforms.age.value;
+}
+
+function joinClouds(clouds) {
+  if (clouds.length>1) clouds.sort(spatialOrder);
+  for (const mesh of clouds) {
+    const age = mesh.material.uniforms.age.value;
+    mesh.userData.mass = THREE.MathUtils.smoothstep(age,0,.51)*(1-THREE.MathUtils.smoothstep(age,11,14));
+  }
+  for (const mesh of clouds) {
+    const join = mesh.material.uniforms.join.value.set(0,0,0,0);
+    for (const other of clouds) {
+      if (mesh===other) continue;
+      const d = mesh.position.distanceTo(other.position);
+      const weight = (1-THREE.MathUtils.smoothstep(d,6.4,9.9))
+        * mesh.userData.mass*other.userData.mass;
+      join.x += weight*(other.position.x-mesh.position.x);
+      join.y += weight*(other.position.y-mesh.position.y);
+      join.z += weight*(other.position.z-mesh.position.z);
+      join.w += weight;
+    }
+    const active = join.w>0;
+    join.multiplyScalar(1/(1+join.w));
+    weave(mesh,active);
+  }
 }
 
 // A fast incandescent core breaks into buoyant pockets of soot. Depth
@@ -610,6 +720,12 @@ export class Grenades {
     scene.add(this.guide);
     this.cancel();
     this.items = [];
+    this.clouds = [];
+    const before = scene.onBeforeRender;
+    scene.onBeforeRender = (renderer,scene,camera,target) => {
+      before.call(scene,renderer,scene,camera,target);
+      if (this.clouds.length>1) sortBands(this.clouds,camera);
+    };
     this.holes = [];
     this.blasts = [];
     this.controls = ['frag','smoke'].map((name,i) => {
@@ -679,6 +795,7 @@ export class Grenades {
 
   reset() {
     this.cancel();
+    this.clouds.length = 0;
     this.previousMask = 0;
     this.world.smokeShadows.opacity.set(0,0,0,0);
     for (const shadow of this.world.smokeShadows.volumes) shadow.w = 0;
@@ -719,7 +836,7 @@ export class Grenades {
 
   create(kind) {
     const body = projectile(kind);
-    const effect = kind ? volume(!!this.touch) : fireball(!!this.touch);
+    const effect = kind ? volume(!!this.touch,this.world.smokeShadows) : fireball(!!this.touch);
     this.scene.add(body, effect);
     return { body, effect, phase: 0 };
   }
@@ -759,6 +876,7 @@ export class Grenades {
     }
     // Register every detonation before drawing any smoke, regardless of
     // player slot. The item indices still match the simulation's velocity array.
+    this.clouds.length = 0;
     const players = info[0];
     for (let i = 0; i < players * 2; i++) {
       const kind = i < players ? 0 : 1;
@@ -820,6 +938,7 @@ export class Grenades {
         continue;
       }
       const u = effect.material.uniforms;
+      this.clouds.push(effect);
       const center = effect.position;
       center.y += 1.28;
       if (first || item.origin.distanceToSquared(center) > .01) {
@@ -920,6 +1039,7 @@ export class Grenades {
       }
       while (count < 4) u.cuts.value[count++].w = 0;
     }
+    joinClouds(this.clouds);
     return thrown;
   }
 }
