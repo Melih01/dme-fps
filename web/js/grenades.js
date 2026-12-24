@@ -509,13 +509,20 @@ function volume(mobile, shadows, lamps, flashCount) {
           float valley = lip*smoothstep(.37,.94,r);
           deformed.y += valley*(.19+.89*(.68-a0.a)-.52*eddy.x);
         }
+        // Cooler air cuts down between the rising billows. Backtrace its
+        // boundary with the same moving parcels as the internal folds, so
+        // the shadow probes see the notches as the tips turn outwards.
+        float crown = smoothstep(.18,.66,q.y)*smoothstep(.25,.85,age);
+        float notch = smoothstep(-.13,.14,.68-a1.a+.48*eddy.x-.28*eddy.z);
+        deformed.y += crown*(.36*notch-.078+.27*(.68-f));
+        deformed.xz += crown*(a1.xz-.5)*.23;
         float edge = plume(deformed) + (.68-cloud)*(.94-.38*low+.17*crest+.35*lip);
         vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(.94,1.55,.96);
         // Clear the low sheet while cohesive lobes linger overhead.
         float erosion = fade*(.34+(.68-cloud)*1.4 + .19*ground + (.68-a1.a)*.47);
         edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.89) + erosion;
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
-        density *= 1.-smoothstep(.89,1.02,r);
+        density *= 1.-smoothstep(.89,1.02,r+.14*crown*notch);
         // Momentum is lost at a turn. A second, slower front fills the
         // sheltered wake after the initial free-air pulse has passed.
         float lag = smoothstep(.07,1.15,detour);
@@ -530,7 +537,10 @@ function volume(mobile, shadows, lamps, flashCount) {
         }
         density *= channel*(1.+.23*curl);
         flash += .12*spark;
-        density *= smoothstep(-1.5,-1.20,local.y + (f-.67)*.11) * motion.w;
+        // Soften the intersection of shallow view slices with the floor.
+        // Vary the skirt height with the advected folds, never screen noise.
+        float hem = (a1.a-.68)*.48 + (f-.67)*.29 + eddy.y*.18;
+        density *= smoothstep(-1.5,-.98,local.y + hem) * motion.w;
         // Estimate self-shadowing from the actual lobes along the sun ray.
         // A bump which protrudes beyond the next fold catches direct light.
         float shade = texture(noiseMap,uv + sunDir*.068).a;
@@ -571,8 +581,14 @@ function volume(mobile, shadows, lamps, flashCount) {
         // Sunlit aerosol spills warm light into the adjacent shadow.
         // Exposed rolls pick up more of it than the cavities beneath them.
         float spill = field.a*sunlight*(.56+.87*pocket+.72*sky);
+        // Nearby sunlit aerosol illuminates recessed surfaces even when
+        // a crest completely hides the direct beam. Preserve the contrast
+        // of backlit silhouettes and newly punched channels.
+        float indirect = lit*frontLit*(1.-min(exposed,1.))*(.16+.29*broad);
+        float beam = mix(sun*sun,fill*lit,.32+.32*frontLit)*(1.-occlusion);
+        beam += indirect*max(0.,.72-beam);
         vec3 color = mix(vec3(.005,.009,.017),vec3(.058,.103,.176),sky)*(.54+.46*pocket)
-                   + vec3(.637,.412,.211)*mix(sun*sun,fill*lit,.32+.32*frontLit)*(1.-occlusion)
+                   + vec3(.637,.412,.211)*beam
                    + vec3(.237,.119,.048)*spill
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
@@ -984,9 +1000,10 @@ export class Grenades {
 
   warmUp(camera) {
     this.sunlight = sunVisibility(this.world.smokeObstacles,this.world.sunDirection);
-    const {data,nx,ny,nz,cell,ox,oy,oz} = lampField(this.world.smokeObstacles,this.world.smokeLights,{
+    const bounce = this.world.smokeMaterials && {
       materials:this.world.smokeMaterials, sun:this.world.sunDirection, sunlight:this.sunlight
-    });
+    };
+    const {data,nx,ny,nz,cell,ox,oy,oz} = lampField(this.world.smokeObstacles,this.world.smokeLights,bounce);
     const map = new THREE.Data3DTexture(data,nx,ny,nz);
     map.minFilter = map.magFilter = THREE.LinearFilter;
     map.unpackAlignment = 1;
