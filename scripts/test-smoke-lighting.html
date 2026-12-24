@@ -123,7 +123,8 @@ function check(mobile, wall, slit=null) {
       for (let i=0;i<a.length;i+=4) diff+=Math.abs(a[i]-b[i]);
       return diff/12000;
     }
-    for (const tick of [29,129,212]) {
+    // Check both alternating traces through full-strength circulation.
+    for (const tick of [29,128,129,212,295,378,462,545,628]) {
       const [a,b,c,d]=[tick-2,tick-1,tick,tick+1].map(motionAt);
       const delta=change(b,c), adjacent=(change(a,b)+change(c,d))/2;
       if (adjacent<.05 || delta>1.5*adjacent || delta<.5*adjacent) {

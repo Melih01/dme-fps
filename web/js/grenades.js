@@ -427,23 +427,33 @@ function volume(mobile, shadows, lamps, flashCount) {
         float radius = max(.1,length(plane));
         vec2 ringUV = vec2(radius-1.82,parcel.y-.58);
         float flowSpeed = current.w*(.48+.52*shelter)/(1.+.23*dot(ringUV,ringUV));
-        vec3 velocity = vec3(plane*(ringUV.y/radius),-ringUV.x)*flowSpeed;
+        vec2 radialDir = plane/radius;
+        // Rotate each backtrace around the roll instead of extrapolating
+        // along its tangent. The rational rotation preserves the distance
+        // to the vortex core even near the end of a transport cycle.
+        vec2 halfTurn = .5*flowSpeed*current.xy;
+        vec2 scale = 2.*halfTurn/(1.+halfTurn*halfTurn);
+        vec2 dr = scale*(ringUV.y+halfTurn*ringUV.x);
+        vec2 dy = scale*(halfTurn*ringUV.y-ringUV.x);
+        dy *= smoothstep(-1.32,-.52,local.y);
         // Opposite circulation around two moving updrafts. The tangential
         // components cancel far from the heads and shear at their seam.
         vec2 left = plane-4.76*heads[0].xz;
         vec2 right = plane-4.76*heads[1].xz;
         vec2 spinPair = left/(1.+dot(left,left))-right/(1.+dot(right,right));
-        velocity.xy += vec2(-spinPair.y,spinPair.x)*current.w*shelter
-                     * smoothstep(-.85,.52,parcel.y);
-        velocity.z *= smoothstep(-1.32,-.52,local.y);
-        vec3 shift = velocity*vec3(.075,.075,.06);
+        vec2 shear = vec2(-spinPair.y,spinPair.x)*current.w*shelter
+                   * smoothstep(-.85,.52,parcel.y);
+        vec3 traceA = vec3(radialDir*dr.x+shear*current.x,dy.x);
+        vec3 traceB = vec3(radialDir*dr.y+shear*current.y,dy.y);
+        vec3 texelScale = vec3(.075,.075,.06);
+        vec3 shift = (traceA-traceB)*texelScale;
         vec3 base = axis+coarseOffset;
         // At startup the two backtraces coincide. Fade in contrast
         // compensation with their separation to avoid a one-frame pop.
-        float contrast = current.z*(1.-current.z)*smoothstep(0.,.0019,dot(shift,shift));
-        vec4 a0 = texture(noiseMap,base-shift*current.x);
+        float contrast = current.z*(1.-current.z)*smoothstep(0.,.00367,dot(shift,shift));
+        vec4 a0 = texture(noiseMap,base-traceA*texelScale);
         if (current.w>0.) {
-          vec4 other = texture(noiseMap,base-shift*current.y);
+          vec4 other = texture(noiseMap,base-traceB*texelScale);
           a0 = mix(a0,other,current.z);
           // Restore contrast when decorrelated parcels meet halfway.
           a0 += (a0-vec4(.5,.5,.5,.68))*(.95*contrast);
@@ -537,9 +547,8 @@ function volume(mobile, shadows, lamps, flashCount) {
         // Carry the fine rolls around the same ring as their parent
         // billows. Blend samples, not UVs, across the two flow cycles.
         vec3 detailUV = uv*4.24 - vec3(0.,.091,0.)*clock;
-        vec3 fineShift = velocity.xzy*.047;
-        vec3 alternate = uv-fineShift*current.y;
-        uv -= fineShift*current.x;
+        vec3 alternate = uv-traceB.xzy*.056;
+        uv -= traceA.xzy*.056;
         vec4 a1 = texture(noiseMap,uv);
         if (current.w>0.) {
           a1 = mix(a1,texture(noiseMap,alternate),current.z);
