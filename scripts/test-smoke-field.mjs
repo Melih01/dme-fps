@@ -245,6 +245,26 @@ function castMass(slot,pressure,source=center) {
   ground.projection.data.forEach((v,i)=>sum[i%4]+=v);
   return sum;
 }
+// A gap between the upper rolls must transmit light to the ground
+// and elevated receivers without reducing the contact shadow.
+function crestShade(age) {
+  const heads=[{x:-.45,y:.31,z:0},{x:.45,y:.31,z:0},
+               {x:0,y:.22,z:.42},{x:0,y:.22,z:-.42}];
+  ground.clear(true);
+  ground.add(center,data,{x:1},{x:0,y:0,z:0,w:0},heads,1,null,0,null,age);
+  ground.finish();
+  return {
+    direct:ground.direct.reduce((a,b)=>a+b,0),
+    projected:ground.projection.data.reduce((a,b)=>a+b,0),
+    contact:ground.contact.slice(),
+  };
+}
+const initial=crestShade(.72), forming=crestShade(1.06), mature=crestShade(1.4);
+for (const key of ['direct','projected']) {
+  assert.ok(initial[key]>forming[key] && forming[key]>mature[key]);
+  assert.ok(mature[key]>.5*initial[key]);
+}
+assert.deepEqual(initial.contact,mature.contact);
 const full=castMass(0,null)[0];
 assert.ok(full>0);
 assert.deepEqual(castMass(2,front),[0,0,full,0]);

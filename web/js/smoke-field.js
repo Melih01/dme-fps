@@ -540,7 +540,7 @@ export class GroundShade {
     this.contact.fill(0);
   }
 
-  add(center, field, growth, drift, heads, opacity, pressure, channel=-1, vent=null) {
+  add(center, field, growth, drift, heads, opacity, pressure, channel=-1, vent=null, age=0) {
     if (opacity<=.001 || growth.x<.05) return;
     const size=growth.x, reach=5.15*size;
     const X=center.x/STEP+SIDE/2-.5, Z=center.z/STEP+SIDE/2-.5;
@@ -558,6 +558,7 @@ export class GroundShade {
       if (qy>1.05) break;
       const l=Math.max(0,Math.min(1,(y*CELL+.38)/1.86));
       const loft=l*l*(3-2*l);
+      const columns=smooth(.18,.66,qy)*smooth(.73,1.38,age);
       const layerOpacity=opacity*(1+fade*fade*(1.32*loft-.81));
       const loss = fade*(.46-.29*loft
                        +.29*Math.max(0,Math.min(1,(-.4-y*CELL)/.72)));
@@ -578,13 +579,31 @@ export class GroundShade {
         const qx=(x*CELL/size-lift*drift.x)*.21;
         const qz=(z*CELL/size-lift*drift.z)*.21;
         const r2=qx*qx+qz*qz;
-        let edge=Math.min(r2+(qy+.28)**2*2.5,r2+qy*qy+.247);
+        // Match the shader's moving troughs in both shadow projections.
+        // The coarse grid averages away the high-frequency curls.
+        let trough=0;
+        if (columns>0) {
+          let nearest=1;
+          for (let j=0;j<heads.length;j++) {
+            const h=heads[j];
+            nearest=Math.min(nearest,(qx-h.x)**2+(qz-h.z)**2+.395*(.4-h.y));
+          }
+          trough=columns*smooth(0,.24,nearest);
+        }
+        const yCap=qy+.39*trough-.115*columns;
+        let edge=Math.min(r2+(yCap+.28)**2*2.5,r2+yCap*yCap+.247);
         if (qy>-.3) for (let j=0;j<heads.length;j++) {
           const h=heads[j];
-          edge=Math.min(edge,(qx-h.x)**2+(qy-h.y)**2+(qz-h.z)**2+.46);
+          edge=Math.min(edge,(qx-h.x)**2+(yCap-h.y)**2+(qz-h.z)**2+.46);
         }
         let mass=layerOpacity*Math.min(1,(reach+.4-travel)/.8)
                   *Math.min(1,(.84-edge-loss)*2.3);
+        if (columns>0) {
+          const rim=Math.sqrt(r2+qy*qy)+.415*trough+.008*columns;
+          // Integrate the boundary across a 64 cm sample footprint.
+          // Bring it in continuously as the column forms.
+          mass*=1-columns*smooth(.89,1.105,rim);
+        }
         if (height>.8) mass*=field[at+1]/255;
         if (mass<=0) continue;
         if (pressure) {

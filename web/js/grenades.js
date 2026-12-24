@@ -1694,7 +1694,7 @@ export class Grenades {
       }
       this.groundShade?.add(center,u.fillMap.value.image.data,u.growth.value,drift,heads,
                             u.motion.value.w,front.w ? u : null,channel,
-                            u.windowPass.value[0] ? u : null);
+                            u.windowPass.value[0] ? u : null,age);
       let count = 0;
       for (const h of this.holes) {
         if (count === MAX_WAKES) break;
