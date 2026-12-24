@@ -187,6 +187,9 @@ pub struct Player {
     pub prev_buttons: u32,
     /// Total shot count; when the client sees it increase, it draws a muzzle flash and tracer.
     pub shots: u32,
+    /// Start-of-tick ray, shared by predicted and replayed smoke effects.
+    pub shot_origin: [f32; 3],
+    pub shot_tick: u32,
     /// End point of the last shot and what it hit (`SHOT_*`).
     pub shot_end: [f32; 3],
     pub shot_kind: u32,
@@ -330,6 +333,8 @@ fn fresh(slot: u32, body: BodyRef, yaw: f32) -> Player {
         heat: 0.0,
         prev_buttons: 0,
         shots: 0,
+        shot_origin: [0.0; 3],
+        shot_tick: 0,
         shot_end: [0.0; 3],
         shot_kind: SHOT_MISS,
         hits: 0,
@@ -394,7 +399,8 @@ impl Game for Skirmish {
     const CONTENT: &'static [u8] = LEVEL.as_bytes();
     /// 5: throwable utility and blast damage.
     /// 6: independent grenade refills after 30 seconds.
-    const RULES: u32 = 6;
+    /// 7: retain the firing tick and origin across snapshots.
+    const RULES: u32 = 7;
 
     fn register(layout: &mut LayoutBuilder) {
         layout.component::<Player>("Player").resource::<Match>("Match");
@@ -642,6 +648,8 @@ impl Game for Skirmish {
             p.cooldown = w.interval;
             p.heat = (p.heat + w.kick).min(HEAT_MAX);
             p.shots = p.shots.wrapping_add(1);
+            p.shot_origin = origin.to_array();
+            p.shot_tick = m.tick;
             p.protect = 0;
             p.trigger_buffer = 0;
             match hit {
@@ -868,6 +876,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn moving_shot_keeps_its_start_of_tick_ray_and_time() {
+        let mut sim = Sim::<Skirmish>::new(SessionConfig { seed: 7, players: 2 });
+        let run = Input::new(0.0, -1.0, 0, 0.0, 0.0);
+        for _ in 0..12 {
+            sim.step(&[run, Input::default()]);
+        }
+        let eye = position(&sim, &players(&sim)[0]) + Vec3::new(0.0, EYE_Y, 0.0);
+        sim.step(&[Input::new(0.0, -1.0, BTN_FIRE, 0.0, 0.0), Input::default()]);
+        let fired = sim.tick();
+        for _ in 0..8 {
+            sim.step(&[run, Input::default()]);
+        }
+        let info = view::info(&sim);
+        let ray = info.len() - 2 * 6;
+        assert_eq!(&info[ray..ray + 3], &eye.to_array());
+        assert_eq!(info[ray + 3], fired as f32);
+        assert_eq!(info[ray + 7], 0.0);
+        assert_ne!(info[view::HEADER + 2], eye.z);
     }
 
     #[test]

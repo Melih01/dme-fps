@@ -15,8 +15,8 @@
 //! speed, 30 view id, 31 ticks until the next shot.
 //! After all player records, each slot has 9 more values: inventory mask,
 //! then phase and xyz for frag and smoke respectively (negative = flying).
-//! Next are two squared flight speeds per slot for impact audio, then two
-//! refill timers in ticks per player (frag, smoke).
+//! Next are two squared flight speeds per slot for impact audio, then four
+//! values per player (shot origin xyz, tick), then two refill timers in ticks per player (frag, smoke).
 
 use crate::{Match, Player, Skirmish, FRAG_LIMIT, WEAPON_TABLE};
 use sim_core::Sim;
@@ -45,7 +45,8 @@ pub fn info(sim: &Sim<Skirmish>) -> Vec<f32> {
     let players = sim.config().players as usize;
     let utility = HEADER + players * STRIDE;
     let speeds = utility + players * 9;
-    let timers = speeds + players * 2;
+    let rays = speeds + players * 2;
+    let timers = rays + players * 4;
     let mut out = vec![0.0; timers + players * 2];
     out[..HEADER].copy_from_slice(&[
         players as f32,
@@ -104,6 +105,9 @@ pub fn info(sim: &Sim<Skirmish>) -> Vec<f32> {
         out[at..at + STRIDE].copy_from_slice(&record);
         let offset = utility + slot * 9;
         out[offset] = p.utility() as f32;
+        let ray = rays + 4 * slot;
+        out[ray..ray + 3].copy_from_slice(&p.shot_origin);
+        out[ray + 3] = p.shot_tick as f32;
         for (kind, g) in p.grenades.iter().enumerate() {
             let i = offset + 1 + kind * 4;
             out[i] = g.phase as f32;

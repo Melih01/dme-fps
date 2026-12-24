@@ -63,8 +63,11 @@ impl Practice {
         let mut out = view::info(sim);
         let base = view::HEADER + view::STRIDE;
         let speeds = base + SLOTS * 9;
-        out.truncate(base + 9);
-        out.resize(speeds + SLOTS * 2 + 2, 0.0);
+        // Move the shot and timer records past the additional projectile slots.
+        let tail = speeds + SLOTS * 2;
+        out.resize(tail + 6, 0.0);
+        out.copy_within(base + 11..base + 17, tail);
+        out[base + 9..tail].fill(0.0);
         for (slot, pair) in self.shots.iter().enumerate() {
             for (kind, g) in pair.iter().enumerate() {
                 let at = base + slot * 9 + 1 + kind * 4;
