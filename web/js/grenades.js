@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { HEADER, STRIDE, TICK_HZ } from './core.js';
-import { softTexture } from './world.js';
 import { GRID, EXTENT, smokeField } from './smoke-field.js';
 
 const V = THREE.Vector3;
@@ -9,14 +8,28 @@ let field;
 
 function noiseVolume() {
   if (field) return field;
-  const data = new Uint8Array(32 ** 3);
+  // Pack the curl of a periodic vector potential and a density seed into
+  // one shared RGBA texture. No derivatives or flow solver per fragment.
+  const data = new Uint8Array(32 ** 3 * 4);
   let seed = 18317;
   for (let i = 0; i < data.length; i++) {
     seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
     data[i] = seed >>> 24;
   }
+  const potential = data.slice();
+  const diff = (a,b,c,d,k,j) => Math.min(255,Math.max(0,128 +
+    (potential[a+k]-potential[b+k]-potential[c+j]+potential[d+j])*.38));
+  const at = (x,y,z) => 4*((x&31)+32*(y&31)+1024*(z&31));
+  for (let z=0;z<32;z++) for (let y=0;y<32;y++) for (let x=0;x<32;x++) {
+    const i=at(x,y,z);
+    const dx=at(x+1,y,z), mx=at(x-1,y,z);
+    const dy=at(x,y+1,z), my=at(x,y-1,z);
+    const dz=at(x,y,z+1), mz=at(x,y,z-1);
+    data[i] = diff(dy,my,dz,mz,2,1);
+    data[i+1] = diff(dz,mz,dx,mx,0,2);
+    data[i+2] = diff(dx,mx,dy,my,1,0);
+  }
   field = new THREE.Data3DTexture(data, 32, 32, 32);
-  field.format = THREE.RedFormat;
   field.minFilter = field.magFilter = THREE.LinearFilter;
   field.wrapS = field.wrapT = field.wrapR = THREE.RepeatWrapping;
   field.needsUpdate = true;
@@ -25,17 +38,23 @@ function noiseVolume() {
 
 // Slice the density field in view space, back to front. The depth test clips
 // each slice against solid cover, including players standing inside the plume.
-function volume(mobile) {
-  const fill = new THREE.Data3DTexture(new Uint8Array(2 * GRID ** 3), GRID, GRID, GRID);
-  fill.format = THREE.RGFormat;
-  fill.minFilter = fill.magFilter = THREE.LinearFilter;
-  fill.unpackAlignment = 1;
-  const layers = mobile ? 12 : 20;
+function slices(layers) {
   const geometry = new THREE.InstancedBufferGeometry();
   const plane = new THREE.PlaneGeometry(2, 2);
   geometry.setIndex(plane.index);
   geometry.setAttribute('position', plane.attributes.position);
   geometry.instanceCount = layers;
+  geometry.boundingSphere = new THREE.Sphere(new V(), 5);
+  return geometry;
+}
+
+function volume(mobile) {
+  const fill = new THREE.Data3DTexture(new Uint8Array(2 * GRID ** 3), GRID, GRID, GRID);
+  fill.format = THREE.RGFormat;
+  fill.minFilter = fill.magFilter = THREE.LinearFilter;
+  fill.unpackAlignment = 1;
+  const layers = mobile ? 10 : 20;
+  const geometry = slices(layers);
   const material = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false,
     uniforms: {
@@ -45,14 +64,16 @@ function volume(mobile) {
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       ends: { value: Array.from({length: 4}, () => new V()) },
     },
-    defines: { EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
+    defines: { MOBILE_VOLUME: mobile ? 1 : 0, EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
       varying vec3 local;
+      varying float spread;
       uniform float age;
       void main(){
-        float spread = 1.0 - exp(-2.8 * age);
+        spread = 1.0 - exp(-2.45 * age);
         float depth = (float(gl_InstanceID) + .5) * 2.0 / LAYERS - 1.0;
-        vec3 offset = vec3(position.xy, depth) * (4.95 * spread);
+        float width = sqrt(1.-depth*depth);
+        vec3 offset = vec3(position.xy*width, depth) * (4.95 * spread);
         local = offset * mat3(viewMatrix);
         local.y -= 1.12 * (1.0-spread);
         gl_Position = projectionMatrix * (modelViewMatrix[3] + vec4(mat3(viewMatrix)*local, 0.0));
@@ -60,36 +81,51 @@ function volume(mobile) {
     fragmentShader: `
       precision highp sampler3D;
       varying vec3 local;
+      varying float spread;
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
       uniform vec4 cuts[4], blast;
       uniform vec3 ends[4];
       void main(){
-        float spread = 1.0 - exp(-2.8 * age);
         vec3 p = (local + vec3(0.,1.12*(1.-spread),0.)) / max(.025,spread);
         vec3 q = p * vec3(.21,.31,.21);
         float r = length(q);
-        if (r > 1.04) discard;
+        if (r > 1.02) discard;
+        float blastDist = length(local-blast.xyz);
+        if (blast.w > 0. && blastDist+.7 < blast.w*.69) discard;
         vec2 field = texture(fillMap,local/EXTENT+.5).rg;
         float reach = 5.15*spread;
         float travel = field.r * (255./32.);
         if (travel > reach+.65) discard;
 
-        // Coarse billows roll upwards. Smaller eddies curl around their edges.
-        vec3 uv = (p + vec3(.04,-.21,.028)*age) * .031;
-        float n = texture(noiseMap,uv).r;
-        float f = texture(noiseMap,uv*2.63 + n*.042 - vec3(0.,age*.014,0.)).r;
-        float cloud = .64*n + .36*f;
+        // Roll the leading edge outwards then back over itself. Rotate the
+        // radial/vertical cross section around a rising torus, then break
+        // its symmetry with two scales of advected curl.
+        vec4 a0 = texture(noiseMap,p*.024 + vec3(.003,-.008,.002)*age);
+        vec3 eddy = (a0.rgb-.5);
+        float radial = max(.01,length(p.xz));
+        vec2 v = vec2(radial-2.62,p.y-.24) + eddy.xy*1.45;
+        // Half-angle rotation caps stretching as the smoke ages.
+        float t = (1.36*spread + eddy.z*1.7)/(1.+1.22*dot(v,v));
+        vec2 twisted = 2.*t*(vec2(-v.y,v.x)-t*v)/(1.+t*t);
+        vec3 flow = p + vec3(p.x/radial*twisted.x,twisted.y,p.z/radial*twisted.x);
+        vec3 uv = flow*.051 + eddy*.064 + vec3(.002,-.022,.003)*age;
+        vec4 a1 = texture(noiseMap,uv);
+        vec3 fine = uv*2.83 + (a1.rgb-.5)*.13 - vec3(.0,.014,.0)*age;
+        vec4 a2 = texture(noiseMap,fine);
+        float f = a2.a;
+        float cloud = dot(vec3(a0.a,a1.a,f),vec3(.36,.43,.21));
         float fade = smoothstep(11.,14.,age);
-        float edge = r + (.5-cloud)*.68 + fade*(.69-.6*f);
-        float density = (1.-smoothstep(.52,.96,edge)) * (.57+.85*cloud);
+        float edge = r + (.5-cloud)*1.04 + fade*(.69-.6*f);
+        float density = (1.-smoothstep(.61,.97,edge)) * (.42+1.1*cloud);
+        density *= 1.-smoothstep(.87,1.02,r);
         density *= 1.-smoothstep(reach-.85,reach+.65,travel+(.5-f)*.75);
         if (density < .003) discard;
 
         float flash = 0.;
         if (blast.w > 0.) {
-          float d = length(local-blast.xyz) + (cloud-.5)*1.4;
+          float d = blastDist + (cloud-.5)*1.4;
           density *= smoothstep(blast.w*.69,blast.w,d);
           flash = .24 * smoothstep(4.,6.,blast.w) * (1.-smoothstep(3.,6.,d));
         }
@@ -102,19 +138,74 @@ function volume(mobile) {
           flash += .36*smoothstep(.48,.56,cuts[i].w)*(1.-smoothstep(.8,2.,d));
         }
         density *= smoothstep(-1.43,-.96,local.y) * smoothstep(0.,.32,age) * (1.-fade);
-        float shade = texture(noiseMap,uv+sunDir*.024).r;
-        float detail = texture(noiseMap,uv*5.7 + f*.043 - age*.018).r;
-        float rim = .16 + .48*q.y + .45*dot(q,sunDir) + .74*(cloud-shade) + .31*(detail-.5) + .17*r;
-        float light = clamp(rim * (.28+.72*field.g),0.,1.);
-        vec3 color = mix(vec3(.029,.041,.063),vec3(.65,.55,.43),light*light);
+        // Estimate light blocked by the next fold toward the sun.
+        float shade = texture(noiseMap,uv + sunDir*.032).a;
+        float folds = (a1.a-shade)*.86 + (f-.5)*.64 + (a0.a-.5)*.43;
+        float rim = .29 + .42*q.y + .36*dot(q,sunDir) + folds + .15*r;
+        float light = clamp(rim * (.26+.74*field.g),0.,1.);
+        #if MOBILE_VOLUME
+        // Pre-graded endpoints avoid applying AgX to every blended slice.
+        vec3 color = mix(vec3(.021,.03,.052),vec3(.63,.54,.455),light*light);
+        #else
+        vec3 color = mix(vec3(.016,.023,.038),vec3(.75,.64,.52),light*light);
+        #endif
         color += flash * vec3(1.,.38,.09);
         gl_FragColor = vec4(color,1.-exp(-density * 19.0 / LAYERS));
+        #if !MOBILE_VOLUME
         #include <tonemapping_fragment>
+        #endif
         #include <colorspace_fragment>
       }`,
   });
-  geometry.boundingSphere = new THREE.Sphere(new V(), 5);
   return new THREE.Mesh(geometry, material);
+}
+
+// A fast incandescent core breaks into buoyant pockets of soot. Depth
+// testing per slice lets boxes and players intersect the expanding blast.
+function fireball(mobile) {
+  const layers = mobile ? 8 : 15;
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { noiseMap: { value: noiseVolume() }, age: { value: 0 } },
+    defines: { LAYERS: layers.toFixed(1) },
+    vertexShader: `
+      varying vec3 p;
+      uniform float age;
+      void main() {
+        float depth = (float(gl_InstanceID)+.5)*2./LAYERS-1.;
+        vec3 offset = vec3(position.xy*sqrt(1.-depth*depth),depth);
+        p = offset * mat3(viewMatrix);
+        float radius = .26 + 2.54*(1.-exp(-13.*age));
+        offset *= radius;
+        offset += mat3(viewMatrix)*vec3(0.,radius*.32 + age*1.85,0.);
+        gl_Position = projectionMatrix*(modelViewMatrix[3]+vec4(offset,0.));
+      }`,
+    fragmentShader: `
+      precision highp sampler3D;
+      varying vec3 p;
+      uniform sampler3D noiseMap;
+      uniform float age;
+      void main() {
+        float r = length(p);
+        if (r>1.) discard;
+        vec3 uv = p*.086 - vec3(.009,.084,.0)*age;
+        vec4 curl = texture(noiseMap,uv);
+        vec4 folds = texture(noiseMap,uv*2.7 + (curl.rgb-.5)*.13);
+        float detail = texture(noiseMap,uv*6.8 + folds.rgb*.135).a;
+        float fuel = .46*curl.a + .34*folds.a + .2*detail;
+        float edge = r + (.5-fuel)*.94;
+        float density = (1.-smoothstep(.82,1.,r))*(1.-smoothstep(.50,.92,edge))*(1.-smoothstep(.28,.61,age));
+        if (density<.003) discard;
+        float heat = 1.44 - 3.61*age - 1.08*r + (fuel-.5)*2.7 + (detail-.5)*.46;
+        vec3 soot = vec3(.026,.021,.019) * (.4+fuel+max(0.,p.y));
+        vec3 fire = mix(vec3(.74,.026,.002),vec3(1.,.28,.012),smoothstep(.09,.57,heat));
+        fire = mix(fire,vec3(1.,.91,.49),smoothstep(.56,.98,heat));
+        vec3 color = mix(soot,fire,smoothstep(.0,.26,heat));
+        gl_FragColor = vec4(color,1.-exp(-density*14./LAYERS));
+        #include <colorspace_fragment>
+      }`,
+  });
+  return new THREE.Mesh(slices(layers),material);
 }
 
 export function projectile(smoke) {
@@ -343,11 +434,24 @@ export class Grenades {
     this.holes.length = this.blasts.length = 0;
   }
 
+  warmUp(camera) {
+    for (const kind of [0,1]) {
+      const item = this.items[kind] = this.create(kind);
+      const {effect,body} = item;
+      if (kind) {
+        item.trail = makeTrail(this.line,this.scene,kind);
+        item.trail.mesh.visible = true;
+      }
+      camera.localToWorld(effect.position.set(0,0,-12));
+      camera.localToWorld(body.position.set(0,0,-2));
+      effect.material.uniforms.age.value = .12;
+      if (kind) effect.material.uniforms.fillMap.value.needsUpdate = true;
+    }
+  }
+
   create(kind) {
     const body = projectile(kind);
-    const effect = kind ? volume(!!this.touch) : new THREE.Sprite(new THREE.SpriteMaterial({
-      map: softTexture(), color: 0xffb34f, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
-    }));
+    const effect = kind ? volume(!!this.touch) : fireball(!!this.touch);
     this.scene.add(body, effect);
     return { body, effect, phase: 0 };
   }
@@ -431,8 +535,7 @@ export class Grenades {
           this.fx.explode(effect.position);
           this.cut(effect.position, effect.position, true);
         }
-        effect.scale.setScalar(1.5 + age * 8);
-        effect.material.opacity = Math.max(0,1-age*3.5);
+        effect.material.uniforms.age.value = age;
         continue;
       }
       const u = effect.material.uniforms;

@@ -898,12 +898,17 @@ function warmUp() {
   }
   weapon.visible = true;
   weapon.update(0.016, camera, 0, false, 0, true, false, 0, { x: 0, y: 0 });
+  grenades.warmUp(camera);
   if (composer) composer.render(0.016);
   else {
     renderer.render(scene, camera);
     renderer.render(weapon.scene, weapon.camera);
   }
   for (const [object, visible] of shown) object.visible = visible;
+  weapon.showThrow(128, .25, true);
+  renderer.render(weapon.scene, weapon.camera);
+  weapon.showThrow(0, 0, false);
+  grenades.reset();
   scene.remove(dummy.group);
   weapon.visible = false;
 }

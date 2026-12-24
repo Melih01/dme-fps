@@ -177,9 +177,20 @@ export class Effects {
 
   explode(at) {
     const up = new THREE.Vector3(0, 1, 0);
-    this.flash(at.clone().addScaledVector(up, .35), 95);
-    this._burst(this.sparks, at, up, 86, 13, .78, 17, [6, 2.4, .52], 1, 1.45);
-    this._burst(this.dust, at, up, 38, 4.2, 1.65, 1, [.29,.235,.18], .78, 1.1);
+    this.flash(at.clone().addScaledVector(up, .67), 235);
+    this._burst(this.sparks, at, up, 118, 17, .69, 24, [8, 3.1, .54], 1, 1.75);
+    this._burst(this.dust, at, up, 20, 4.2, 1.45, 2, [.17,.132,.11], .85, 1.1);
+    // The pressure front kicks dust out sideways to the existing damage radius.
+    const velocity = new THREE.Vector3();
+    const color = [.41,.31,.22];
+    for (let i=0; i<44; i++) {
+      const angle = (i+Math.random())*Math.PI/22;
+      // Account for the dust pool's exponential drag (2/s).
+      const life = .44+Math.random()*.18;
+      const speed = 13/(1-Math.exp(-2*life));
+      velocity.set(Math.cos(angle)*speed, .8+Math.random()*1.3, Math.sin(angle)*speed);
+      this.dust.emit(at,velocity,life,3.5,color,.86);
+    }
   }
 
   /// Player hit: a short red-orange spark burst.
