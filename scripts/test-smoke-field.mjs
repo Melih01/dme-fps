@@ -101,6 +101,19 @@ assert.deepEqual(sampleLamps([panel,box([0,1,0],[.25,1,2])],[],[1,.75,0],bounce)
   assert.equal(contact(1.25),255);
   assert.equal(contact(1.75),0);
 }
+// A single lamp supplies a direction. Two equal and opposite lamps
+// retain their energy, but their first angular moment is zero.
+function lampDirection(obstacles,lights) {
+  const {directions,nx,ny,ox,oy,oz,cell}=lampField(obstacles,lights);
+  const i=4*((.25-ox)/cell+nx*((.75-oy)/cell+ny*(.25-oz)/cell));
+  return Array.from(directions.slice(i,i+3));
+}
+const rightLamp={...warm,p:[2.25,.75,.25]};
+const leftLamp={...warm,p:[-1.75,.75,.25]};
+assert.deepEqual(lampDirection([],[rightLamp,leftLamp]),[128,128,128]);
+assert.deepEqual(lampDirection([box([1,1,0],[.3,1,2])],[rightLamp]),[128,128,128]);
+assert.ok(lampDirection([],[rightLamp])[0]>250);
+assert.ok(lampDirection([],[leftLamp])[0]<6);
 const amber=sampleLamps([],[warm]), blue=sampleLamps([],[cool]);
 assert.ok(amber[0]>amber[1] && amber[1]>amber[2] && amber[2]>0);
 assert.ok(blue[2]>blue[1] && blue[1]>blue[0] && blue[0]>0);

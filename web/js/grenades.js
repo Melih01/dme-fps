@@ -87,7 +87,7 @@ function volume(mobile, shadows, lamps, flashCount) {
       current: { value: new THREE.Vector4(0,0,0,0) },
       coarseOffset: { value: new V() }, fineOffset: { value: new V() },
       motion: { value: new THREE.Vector4(.47,.36,.17,.93) },
-      lampMap: { value: lamps.map }, lampOrigin: { value: lamps.origin }, lampScale: { value: lamps.scale },
+      lampDirections: {value:lamps.directions}, lampMap: { value: lamps.map }, lampOrigin: { value: lamps.origin }, lampScale: { value: lamps.scale },
       sunDepth: { value: lamps.sunDepth }, sunGrid: { value: lamps.sunGrid },
       center: { value: new V() },
       fillMap: { value: fill }, sunDir: { value: new V() },
@@ -115,13 +115,13 @@ function volume(mobile, shadows, lamps, flashCount) {
       varying float sunAngle;
       varying vec2 innerLight;
       varying float sunlight;
-      varying vec3 lampLight;
+      varying vec3 lampLight, lampDir;
       uniform float band;
       uniform vec4 join, plumes[4];
       uniform sampler2D plumeMap;
       uniform vec3 plumeGrid;
       precision highp sampler3D;
-      uniform sampler3D fillMap, lampMap;
+      uniform sampler3D fillMap, lampMap, lampDirections;
       uniform vec3 lampOrigin, lampScale;
       uniform vec4 waves[2], waveTimes, flashes[FLASH_COUNT];
       uniform vec3 sunDir;
@@ -235,6 +235,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         vec3 lampUV = (local+modelMatrix[3].xyz-lampOrigin)*lampScale;
         vec4 irradiance = texture(lampMap,lampUV);
         lampLight = irradiance.rgb*irradiance.rgb;
+        lampDir = (texture(lampDirections,lampUV).rgb*255.-128.)/127.;
         // Taper each slice as it meets solid cover. Otherwise the depth
         // test drops a whole interval at once on low ceilings.
         coverage *= 1.-smoothstep(.12,.63,irradiance.a);
@@ -296,7 +297,7 @@ function volume(mobile, shadows, lamps, flashCount) {
       varying float sunAngle;
       varying vec2 innerLight;
       varying float sunlight;
-      varying vec3 lampLight;
+      varying vec3 lampLight, lampDir;
       uniform sampler3D noiseMap, fillMap, firstPath, secondPath;
       uniform highp sampler2D sunDepth;
       uniform vec3 sunGrid, center;
@@ -774,7 +775,13 @@ function volume(mobile, shadows, lamps, flashCount) {
         // Keep the baked illumination fixed to the yard while moving
         // folds absorb more light along their dense inner edges.
         float extinction = smoothstep(.48,.90,(.68*cloud+.32*a1.a)*(1.-.46*fade));
-        color += lampLight*(.82-.53*extinction)*(.68+.32*clamp(edge+.45,0.,1.));
+        float scatterLamp = (.82-.53*extinction)*(.68+.32*clamp(edge+.45,0.,1.));
+        if (dot(lampDir,lampDir)>.005) {
+          vec3 probe = deformed+lampDir*vec3(.22,.31,.22);
+          float open = smoothstep(.33,.83,plume(probe)+(.68-cloud)*.78+erosion);
+          scatterLamp *= 1.+min(1.,length(lampDir))*(2.12*open-.66);
+        }
+        color += lampLight*scatterLamp;
         // The first moment points toward the lit side. Equal opposing
         // lights retain their energy even if their directions cancel.
         if (incident.w>.001) {
@@ -1208,12 +1215,15 @@ export class Grenades {
     const bounce = this.world.smokeMaterials && {
       materials:this.world.smokeMaterials, sun:this.world.sunDirection, sunlight:this.sunlight
     };
-    const {data,nx,ny,nz,cell,ox,oy,oz} = lampField(this.world.smokeObstacles,this.world.smokeLights,bounce);
+    const {data,directions:fieldDirections,nx,ny,nz,cell,ox,oy,oz} = lampField(this.world.smokeObstacles,this.world.smokeLights,bounce);
     const map = new THREE.Data3DTexture(data,nx,ny,nz);
-    map.minFilter = map.magFilter = THREE.LinearFilter;
-    map.unpackAlignment = 1;
-    map.needsUpdate = true;
-    this.lamps = {map, sunDepth, sunGrid, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
+    const directions = new THREE.Data3DTexture(fieldDirections,nx,ny,nz);
+    for (const texture of [map,directions]) {
+      texture.minFilter = texture.magFilter = THREE.LinearFilter;
+      texture.unpackAlignment = 1;
+      texture.needsUpdate = true;
+    }
+    this.lamps = {map, directions, sunDepth, sunGrid, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
                   scale:new V(1/(nx*cell),1/(ny*cell),1/(nz*cell))};
     this.lamps.plumeGrid = new V();
     this.lamps.plumeMap = null;

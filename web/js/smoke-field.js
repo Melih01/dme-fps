@@ -281,6 +281,9 @@ export function lampField(obstacles, lights, bounce) {
   // turns the solid-air boundary into a sub-cell contact weight.
   for (let i=0;i<mask.length;i++) if (mask[i]) data[4*i+3]=255;
   if (bounce) bounceLight({data,nx,ny,nz,cell,ox,oy,oz},mask,obstacles,bounce);
+  // First angular moment of the unobstructed lamps. Diffuse bounce
+  // contributes energy but has no preferred incoming direction.
+  const moment=new Float32Array(mask.length*3);
   for (const {p,range,energy,color} of lights) {
     const cx=(p[0]-ox)/cell, cy=(p[1]-oy)/cell, cz=(p[2]-oz)/cell;
     const r=Math.min(7,range)/cell;
@@ -296,13 +299,26 @@ export function lampField(obstacles, lights, bounce) {
           const steps=Math.ceil(Math.sqrt(d2)*1.5);
           if (!clearPath(mask,nx,ny,x,y,z,dx,dy,dz,steps)) continue;
           const light=energy*(1-d2/(r*r))**2/(1+d2*cell*cell);
+          const w=.25*light*(tint[0]+tint[1]+tint[2])/Math.sqrt(Math.max(.01,d2));
+          moment[3*i]+=dx*w;
+          moment[3*i+1]+=dy*w;
+          moment[3*i+2]+=dz*w;
           for (let channel=0;channel<3;channel++) {
             const j=4*i+channel;
             data[j]=Math.min(255,Math.round(Math.sqrt(data[j]**2+light*tint[channel]*255*255/4)));
           }
         }
   }
-  return {data,nx,ny,nz,cell,ox,oy,oz};
+  const directions=new Uint8Array(data.length);
+  directions.fill(128);
+  for (let i=0;i<mask.length;i++) {
+    const at=4*i;
+    const energy=data[at]**2+data[at+1]**2+data[at+2]**2;
+    if (!energy) continue;
+    const scale=127*255*255/energy;
+    for (let c=0;c<3;c++) directions[at+c]=Math.round(128+Math.max(-127,Math.min(127,moment[3*i+c]*scale)));
+  }
+  return {data,directions,nx,ny,nz,cell,ox,oy,oz};
 }
 
 // Per detonation, measure how far the pressure front must travel beyond

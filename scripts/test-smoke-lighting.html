@@ -429,6 +429,31 @@ function mutualShadow(mobile) {
     }
   }
   if (roughness<.71 || roughness>2.5) throw Error(JSON.stringify({mobile,roughness}));
+  // Hold lamp energy fixed and reverse only the incoming direction.
+  // The exposed folds on the corresponding shoulder should brighten.
+  const {map,directions}=grenades.lamps;
+  const saved=map.image.data.slice();
+  for (let i=0;i<map.image.data.length;i+=4) map.image.data[i]=155;
+  map.needsUpdate=true;
+  function sideLight(x) {
+    directions.image.data.fill(128);
+    for (let i=0;i<directions.image.data.length;i+=4) directions.image.data[i]=x;
+    directions.needsUpdate=true;
+    renderer.render(scene,camera);
+    ctx.drawImage(renderer.domElement,0,0);
+    const pixels=ctx.getImageData(200,120,240,90).data;
+    const red=[0,0];
+    for (let i=0;i<pixels.length;i+=4) red[i%960<480?0:1]+=pixels[i]/10800;
+    return red;
+  }
+  const fromLeft=sideLight(1), fromRight=sideLight(255);
+  if (fromLeft[0]-fromRight[0]<5 || fromRight[1]-fromLeft[1]<5) {
+    throw Error(JSON.stringify({mobile,fromLeft,fromRight}));
+  }
+  directions.image.data.fill(128);
+  directions.needsUpdate=true;
+  map.image.data.set(saved);
+  map.needsUpdate=true;
   // One mature plume and one growing plume share a silhouette. A
   // subpixel pan across their centres must not swap transparent layers.
   info.set([150,-1.5,.08,0],base+5);
