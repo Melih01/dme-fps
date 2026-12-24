@@ -4,6 +4,8 @@ import { GRID, EXTENT, smokeField, sunVisibility } from './smoke-field.js';
 
 const V = THREE.Vector3;
 const bits = [64, 128];
+const PRESSURE_LIFE = 1.9;
+const WAKE_LIFE = .62;
 let field;
 
 // Periodic cellular noise. Splat the nearest puffs into a tile once at
@@ -77,10 +79,10 @@ function volume(mobile) {
     uniforms: {
       noiseMap: { value: noiseVolume() }, age: { value: 0 },
       fillMap: { value: fill }, sunDir: { value: new V() },
-      blastLight: { value: 0 },
+      waveTimes: { value: new THREE.Vector4() },
       glow: { value: new THREE.Vector4(0,0,0,0) },
       seed: { value: new V() },
-      blast: { value: new THREE.Vector4(0,0,0,0) },
+      waves: { value: [new THREE.Vector4(0,0,0,0),new THREE.Vector4(0,0,0,0)] },
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       ends: { value: Array.from({length: 4}, () => new V()) },
     },
@@ -106,9 +108,8 @@ function volume(mobile) {
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
-      uniform vec4 cuts[4], blast, glow;
+      uniform vec4 cuts[4], waves[2], waveTimes, glow;
       uniform vec3 seed;
-      uniform float blastLight;
       uniform vec3 ends[4];
 
       // A low skirt feeds several rolling heads. Their relative heights
@@ -132,8 +133,29 @@ function volume(mobile) {
         q.y += .09*(1.-rise);
         float r = length(q);
         if (r > 1.02) discard;
-        float blastDist = length(local-blast.xyz);
-        if (blast.w > 0. && blastDist+.7 < blast.w*.69) discard;
+        // The exposed floor refills first. Higher air carries the
+        // depression longer, so the returning front rolls in under it.
+        vec3 push = vec3(0.);
+        float gap = 2., ring = 0., exposed = 0., flash = 0.;
+        for (int i=0;i<2;i++) {
+          vec4 wave = waves[i];
+          if (wave.w<=0.) break;
+          float recovery = i==0 ? waveTimes.x : waveTimes.y;
+          vec3 delta = local-wave.xyz;
+          float dist = length(delta);
+          float low = 1.-smoothstep(-1.19,.31,local.y);
+          float high = smoothstep(-.41,1.3,local.y);
+          float pressure = wave.w*(1.+.14*high-.45*low*recovery);
+          float d = dist/max(.001,pressure);
+          if (d<.49) discard;
+          gap = min(gap,d);
+          float away = (d-.86)*4.;
+          float weight = max(0.,1.-away*away)*smoothstep(.0,1.5,pressure);
+          ring = max(ring,weight);
+          push += (delta*(.23-.38*recovery)+vec3(0.,.14+.68*recovery,0.))*weight;
+          exposed = max(exposed,-dot(delta,sunDir)*weight/max(.01,dist));
+          flash += (i==0 ? waveTimes.z : waveTimes.w)*(1.-smoothstep(.6,5.8,dist));
+        }
         vec4 field = texture(fillMap,local/EXTENT+.5);
         float reach = 5.15*spread;
         float travel = field.r * (255./32.);
@@ -148,11 +170,7 @@ function volume(mobile) {
         float clock = .72*pulse + .21*age + .155*max(0.,age-.84);
         // Follow the moving edge of a pressure wave. The displacement
         // decays with its radius so closing holes do not pop back to rest.
-        vec3 parcel = p;
-        if (blast.w > 0.) {
-          float front = 1.-smoothstep(.0,1.5,abs(blastDist-blast.w*.83));
-          parcel -= (local-blast.xyz)*front*.19;
-        }
+        vec3 parcel = p-push;
         vec3 axis = parcel.xzy * vec3(.075,.075,.06) + seed;
         vec4 a0 = texture(noiseMap,axis+vec3(.013,.007,-.054)*clock);
         vec3 eddy = a0.rgb-.5;
@@ -175,24 +193,32 @@ function volume(mobile) {
         density *= 1.-smoothstep(reach-.67,reach+.64,travel+(.67-f)*.56);
         if (density < .003) discard;
 
-        float flash = 0.;
         if (glow.w > 0.) {
           vec3 toLight = local-glow.xyz;
           float d2 = dot(toLight,toLight);
-          flash = glow.w * max(0.,1.-d2*.19)/(.58+d2);
+          flash += glow.w * max(0.,1.-d2*.19)/(.58+d2);
         }
-        if (blast.w > 0.) {
-          float d = blastDist + (cloud-.67)*1.4;
-          density *= smoothstep(blast.w*.69,blast.w,d);
-          flash += blastLight * (1.-smoothstep(1.,5.6,d));
+        if (gap<1.25) {
+          float breakup = (cloud-.67)*.42 + (f-.67)*.15;
+          float d = gap + clamp(breakup,-.21,.17);
+          density *= smoothstep(.67,1.,d)*(1.+.36*ring);
         }
         for(int i=0;i<4;i++){
           if(cuts[i].w <= 0.0) continue;
           vec3 a = local - cuts[i].xyz, b = ends[i] - cuts[i].xyz;
           float t = clamp(dot(a,b)/max(.0001,dot(b,b)),0.,1.);
-          float d = length(a-b*t)/cuts[i].w + (f-.67)*.48;
-          density *= smoothstep(.56,1.,d);
-          flash += .13*smoothstep(.49,.56,cuts[i].w)*(1.-smoothstep(.8,2.,d));
+          vec3 fromAxis = a-b*t;
+          float radius = cuts[i].w;
+          if (dot(fromAxis,fromAxis)>radius*radius*4.) continue;
+          // Fine eddies drag the wake upwards as it closes. Only the
+          // fresh edge scatters the flash; the channel itself stays clear.
+          float closing = 1.-radius/.56;
+          fromAxis -= radius*closing*(eddy*1.45+vec3(0.,.58,0.));
+          float d = length(fromAxis)/radius + (f-.67)*.56;
+          float rim = 1.-smoothstep(.89,1.4,d);
+          density *= smoothstep(.56,1.,d)*(1.+.24*rim);
+          exposed = max(exposed,rim*max(0.,-dot(fromAxis,sunDir))/max(radius,.001));
+          flash += .095*smoothstep(.5,.56,radius)*(1.-smoothstep(.76,1.7,d));
         }
         density *= smoothstep(-1.38,-.91,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade);
         // Estimate self-shadowing from the actual lobes along the sun ray.
@@ -201,6 +227,8 @@ function volume(mobile) {
         vec3 lightStep = sunDir*vec3(.22,.31,.22);
         float blocker = plume(deformed+lightStep,rise) + (.68-shade)*.57;
         float transmission = smoothstep(.32,.88,blocker);
+        // Sunlight reaches the inner face exposed by the blast.
+        transmission = mix(transmission,1.,min(exposed,1.));
         float folds = (a1.a-shade)*.38 + (f-.67)*.22 + (a0.a-.67)*.22;
         float sun = field.g * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
         float sky = clamp(.35+.41*q.y+.13*r+folds*1.54,0.,1.)*(.22+.78*field.b);
@@ -533,13 +561,13 @@ export class Grenades {
     return { body, effect, phase: 0 };
   }
 
-  cut(start, end, blast = false) {
+  cut(start, end, blast = false, age = 0) {
     if (!blast && !this.items.some((item,i) => i % 2 && item?.phase > 0)) return;
     if (blast) {
-      this.blasts.unshift({start: start.clone(), left: 1.9});
+      this.blasts.unshift({start: start.clone(), left: PRESSURE_LIFE-age});
       return;
     }
-    this.holes.unshift({ray: new THREE.Line3(start.clone(),end.clone()), left: .62});
+    this.holes.unshift({ray: new THREE.Line3(start.clone(),end.clone()), left: WAKE_LIFE});
     if (this.holes.length > 16) this.holes.pop();
   }
 
@@ -561,9 +589,14 @@ export class Grenades {
         if ((list[i].left -= dt) <= 0) list.splice(i,1);
       }
     }
-    for (let j = 0; j < info[0] * 2; j++) {
-      const kind = j % 2;
-      const at = base + Math.floor(j / 2) * 9 + 1 + kind * 4;
+    // Register every detonation before drawing any smoke, regardless of
+    // player slot. The item indices still match the simulation's velocity array.
+    const players = info[0];
+    for (let i = 0; i < players * 2; i++) {
+      const kind = i < players ? 0 : 1;
+      const slot = i - kind*players;
+      const j = slot*2 + kind;
+      const at = base + slot * 9 + 1 + kind * 4;
       const phase = info[at];
       if (!phase && !this.items[j]?.phase) continue;
       const item = this.items[j] ??= this.create(kind);
@@ -571,7 +604,7 @@ export class Grenades {
       const first = item.phase <= 0;
       const previous = item.phase;
       item.phase = phase;
-      const own = Math.floor(j / 2) === local;
+      const own = slot === local;
       item.flight = phase + (kind ? 90 : 108);
       body.visible = phase < 0;
       item.own = own;
@@ -613,7 +646,7 @@ export class Grenades {
       if (!kind) {
         if (first && age < .25) {
           this.fx.explode(effect.position);
-          this.cut(effect.position, effect.position, true);
+          this.cut(effect.position, effect.position, true, age);
         }
         effect.material.uniforms.age.value = age;
         continue;
@@ -643,33 +676,52 @@ export class Grenades {
         const p = light.position;
         glow.set(p.x-center.x,p.y-center.y,p.z-center.z,.091*light.intensity);
       }
-      const blast = u.blast.value;
-      blast.w = 0;
-      let closestEdge = 5;
+      // Keep the two closest pressure fronts. A second impact must not
+      // close the hole from the first one on the other side of this cloud.
+      const [front, second] = u.waves.value;
+      const times = u.waveTimes.value;
+      front.w = second.w = 0;
+      let closestEdge = 6, nextEdge = 6, floorEdge = 6;
       for (const h of this.blasts) {
-        const elapsed = 1.9-h.left + 1/TICK_HZ;
-        const radius = 6.3 * THREE.MathUtils.smoothstep(elapsed,0,.105)
-          * THREE.MathUtils.smoothstep(h.left,0,1.77);
-        const edge = center.distanceTo(h.start) - radius;
-        if (edge < closestEdge) {
+        const elapsed = PRESSURE_LIFE-h.left;
+        if (elapsed > age+dt) continue;
+        const radius = 6.35 * THREE.MathUtils.smoothstep(elapsed,0,.11)
+          * THREE.MathUtils.smoothstep(h.left,0,1.49);
+        const edge = center.distanceTo(h.start)-radius;
+        if (edge>=nextEdge) continue;
+        const recovery = THREE.MathUtils.smoothstep(elapsed,.23,1.07);
+        const flash = 1.8*(1-THREE.MathUtils.smoothstep(elapsed,0,.17));
+        floorEdge = Math.min(floorEdge,edge+radius*.45*recovery);
+        const firstWave = edge<closestEdge;
+        if (firstWave) {
+          nextEdge = closestEdge;
           closestEdge = edge;
-          u.blastLight.value = 1.8*(1-THREE.MathUtils.smoothstep(elapsed,0,.17));
-          blast.set(h.start.x-center.x,h.start.y-center.y,h.start.z-center.z,radius);
+          second.copy(front);
+          times.y = times.x;
+          times.w = times.z;
+          times.x = recovery;
+          times.z = flash;
+        } else {
+          nextEdge = edge;
+          times.y = recovery;
+          times.w = flash;
         }
+        (firstWave ? front : second).set(h.start.x-center.x,h.start.y-center.y,h.start.z-center.z,radius);
       }
       if (nShadows<shadows.length) {
         const size = (1-Math.exp(-5.9*age))*(1-THREE.MathUtils.smoothstep(age,11,14));
-        const remaining = THREE.MathUtils.smoothstep(closestEdge,-4.5,-.5);
+        const remaining = THREE.MathUtils.smoothstep(floorEdge,-4.5,-.5);
         const radius = 3.9*size*remaining;
         if (radius>.08) shadows[nShadows++].set(center.x,body.position.y+1.28*size,center.z,radius);
       }
       let count = 0;
       for (const {ray,left} of this.holes) {
         if (count === 4) break;
+        if (WAKE_LIFE-left > age+dt) continue;
         const end = u.ends.value[count];
         if (ray.closestPointToPoint(center,true,end).distanceToSquared(center)>30) continue;
         const a = ray.start;
-        u.cuts.value[count++].set(a.x-center.x,a.y-center.y,a.z-center.z,.56*Math.sqrt(left/.62));
+        u.cuts.value[count++].set(a.x-center.x,a.y-center.y,a.z-center.z,.56*THREE.MathUtils.smoothstep(left,0,WAKE_LIFE));
         end.copy(ray.end).sub(center);
       }
       while (count < 4) u.cuts.value[count++].w = 0;
