@@ -238,6 +238,24 @@ front.firstPath.value.image.data.fill(0);
 const cleared=castMass(1,front);
 assert.ok(cleared[1]>0 && cleared[1]<full);
 assert.equal(cleared[2],0);
+// Coincident pressure fronts open one cavity. Composing a second
+// identical blast must not subtract optical depth from its rim twice.
+const pair={...front,waves:{value:[front.waves.value[0],front.waves.value[0]]},
+  waveTimes:{value:{x:0,y:0}},secondPath:front.firstPath};
+assert.deepEqual(castMass(1,pair),cleared);
+// Isolate the advected density term on a constant tile. At the same
+// recovery time, a denser front should cast more shade in both maps.
+const tile=new Uint8Array([128,128,128,0]);
+const returning={...front,waveTimes:{value:{x:.9}},
+  noiseMap:{value:{image:{width:1,data:tile}}}};
+function projected(alpha) {
+  tile[3]=alpha;
+  const mass=castMass(0,returning)[0];
+  return [mass,ground.data.reduce((sum,v)=>sum+v,0)];
+}
+const thin=projected(0), dense=projected(255);
+assert.ok(dense[0]>thin[0] && dense[1]>thin[1]);
+assert.deepEqual(projected(0),thin);
 assert.deepEqual(castMass(3,null),[0,0,0,full]);
 const prior=ground.projection.data.slice();
 castMass(3,null,{x:sun.x*3,y:center.y+sun.y*3,z:3});

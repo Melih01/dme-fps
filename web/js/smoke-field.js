@@ -462,6 +462,34 @@ function cast(depth,x,y,channel,mass) {
   depth[at+4*W+4]+=mass*u*v;
 }
 
+function smooth(a,b,x) {
+  const t=Math.min(1,Math.max(0,(x-a)/(b-a)));
+  return t*t*(3-2*t);
+}
+
+// Sample the same periodic RGBA flow as the volume shader. Project the
+// curl onto the shock normal before filtering, avoiding temporary vectors.
+function returningFlow(image,x,y,z,nx,ny,nz) {
+  const n=image.width, data=image.data;
+  x=(x-Math.floor(x))*n-.5;
+  y=(y-Math.floor(y))*n-.5;
+  z=(z-Math.floor(z))*n-.5;
+  const ix=Math.floor(x), iy=Math.floor(y), iz=Math.floor(z);
+  x-=ix; y-=iy; z-=iz;
+  let sum=0;
+  for (let k=0;k<2;k++) for (let j=0;j<2;j++) {
+    const row=n*((iy+j+n)%n+n*((iz+k+n)%n));
+    const weight=(k?z:1-z)*(j?y:1-y);
+    for (let i=0;i<2;i++) {
+      const p=4*(row+(ix+i+n)%n);
+      const curl=nx*data[p]+ny*data[p+1]+nz*data[p+2];
+      sum+=weight*(i?x:1-x)*(.62*data[p+3]+.32*curl);
+    }
+  }
+  const shift=sum/255-.62*.66-.16*(nx+ny+nz);
+  return Math.min(.21,Math.max(-.18,shift))-.105;
+}
+
 export class GroundShade {
   constructor(sunlight, sun) {
     this.side=SIDE;
@@ -523,22 +551,38 @@ export class GroundShade {
         if (pressure) {
           // The sheltered side retains its shadow when a blast opens
           // only one side of the cloud. Reuse the pressure travel maps.
+          let gap=1.25, ring=0;
           for (let j=0;j<2;j++) {
             const wave=pressure.waves.value[j];
             if (!wave.w) break;
             const dx=x*CELL-wave.x, dy=y*CELL-wave.y, dz=z*CELL-wave.z;
             const recover=j ? pressure.waveTimes.value.y : pressure.waveTimes.value.x;
-            const low=Math.max(0,Math.min(1,(.31-y*CELL)/1.5));
-            const high=Math.max(0,Math.min(1,(y*CELL+.41)/1.71));
+            const low=1-smooth(-1.19,.31,y*CELL);
+            const high=smooth(-.41,1.3,y*CELL);
             const radius=wave.w*(1+.14*high-(.45*low+.085*high)*recover);
             const dist=Math.sqrt(dx*dx+dy*dy+dz*dz);
-            if (dist>=radius) continue;
+            if (dist>1.12*radius) continue;
             const map=j ? pressure.secondPath : pressure.firstPath;
             const ix=H+Math.round(dx/PRESSURE_CELL), iy=H+Math.round(dy/PRESSURE_CELL);
             const iz=H+Math.round(dz/PRESSURE_CELL);
             const extra=map.value.image.data[ix+N*(iy+N*iz)]/32;
-            mass*=Math.max(0,Math.min(1,((dist+extra)/radius-.67)/.33));
+            if (extra>255*.94/32) continue;
+            let d=(dist+extra)/Math.max(.001,radius);
+            if (d>=1.12) continue;
+            if (recover>0 && radius>.4 && d>.49) {
+              const inv=1/Math.max(.01,dist);
+              const nx=dx*inv, ny=dy*inv, nz=dz*inv;
+              const flow=recover*smooth(.4,2.5,radius)*(1-smooth(.83,1.12,d));
+              d+=flow*returningFlow(pressure.noiseMap.value.image,
+                (center.x+x*CELL)*.063+nx*.085*recover,
+                height*.063+(ny*.085-.047)*recover,
+                (center.z+z*CELL)*.063+nz*.085*recover,nx,ny,nz);
+            }
+            gap=Math.min(gap,d);
+            ring=Math.max(ring,(1-smooth(.025,.35,Math.abs(d-.88)))*smooth(0,1.5,radius));
           }
+          // The union of two cavities clears a parcel only once.
+          mass*=smooth(.67,1,gap)*(1+.36*ring);
         }
         if (height<.8) splat(this.contact,X+x/2,Z+z/2,mass*(1-height/.8));
         if (field[at+1]) {
