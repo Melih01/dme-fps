@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GRID, pressureField, lampField, smokeField, sunVisibility } from '../web/js/smoke-field.js';
+import { GRID, GroundShade, SHADE_SPAN, pressureField, lampField, smokeField, sunVisibility } from '../web/js/smoke-field.js';
 
 const data = new Uint8Array(4*GRID**3);
 const at = (x,y,z) => 4*(x+16 + (y+12)*GRID + (z+16)*GRID**2);
@@ -139,4 +139,45 @@ assert.deepEqual(findExit(door.slice(0,2)),[0,0,0,0]);
 assert.deepEqual(findExit([...door,box([1.92,1.25,0],[.1,1.25,.7])]),[0,0,0,0]);
 assert.equal(data[at(9,0,0)],255);
 assert.deepEqual(findExit([...door,box([.96,1,0],[.1,9,9])]),[0,0,0,0]);
+
+// Contact shade follows reachable air. Direct shade falls away from the
+// sun, and a roof that already shadows the receiver suppresses it.
+const ground=new GroundShade(()=>255,sun);
+const covered=new GroundShade(()=>0,sun);
+const sample=(map,x,z)=>{
+  const cell=n=>Math.floor((n/SHADE_SPAN+.5)*map.side);
+  return map.data[cell(x)+map.side*cell(z)];
+};
+function project(map,opacity=1,pressure=null) {
+  map.clear();
+  map.add(center,data,{x:1},{x:0,y:0,z:0,w:0},[],opacity,pressure);
+  map.finish();
+}
+fill();
+project(ground);
+project(covered);
+assert.ok(sample(ground,-2,-6)>0);
+assert.equal(sample(ground,2,6),0);
+assert.equal(sample(covered,-2,-6),0);
+const contact=sample(covered,0,0);
+assert.ok(contact>0);
+project(covered,.5);
+assert.ok(Math.abs(sample(covered,0,0)-contact/2)<2);
+project(covered,0);
+assert.equal(covered.data.some(Boolean),false);
+findExit(door);
+project(covered);
+assert.ok(sample(covered,2.9,0)>0);
+findExit([box([1.92,1,0],[.1,9,9])]);
+project(covered);
+assert.equal(sample(covered,2.9,0),0);
+fill();
+const front={waves:{value:[{x:-2,y:-1.28,z:0,w:3},{w:0}]},
+  waveTimes:{value:{x:0}},firstPath:{value:{image:{data:new Uint8Array(GRID**3)}}}};
+project(covered,1,front);
+assert.equal(sample(covered,-2,0),0);
+assert.ok(sample(covered,2,0)>0);
+front.firstPath.value.image.data.fill(255);
+project(covered,1,front);
+assert.ok(sample(covered,-2,0)>0);
 console.log('Smoke field OK');

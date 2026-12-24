@@ -366,3 +366,102 @@ export function smokeField(center, obstacles, sunlight, data, outlet) {
   }
   indirectSun(data);
 }
+
+
+// One ground map shared by all clouds. Project a sparse sample of the
+// existing arrival grid onto the port floor along the sunlight direction.
+// Each step covers two voxels. Bilinear splats keep the field continuous
+// between clouds whose local grids start at different world positions.
+const SIDE=88, STEP=2*CELL;
+export const SHADE_SPAN=SIDE*STEP;
+function splat(grid,x,z,value) {
+  const i=Math.floor(x), j=Math.floor(z);
+  if (i<0 || j<0 || i>=SIDE-1 || j>=SIDE-1) return;
+  const at=i+j*SIDE, u=x-i, v=z-j;
+  grid[at]+=value*(1-u)*(1-v);
+  grid[at+1]+=value*u*(1-v);
+  grid[at+SIDE]+=value*(1-u)*v;
+  grid[at+SIDE+1]+=value*u*v;
+}
+
+export class GroundShade {
+  constructor(sunlight, sun) {
+    this.side=SIDE;
+    this.data=new Uint8Array(SIDE*SIDE);
+    this.direct=new Float32Array(SIDE*SIDE);
+    this.contact=new Float32Array(SIDE*SIDE);
+    this.receiver=new Uint8Array(SIDE*SIDE);
+    this.sx=sun.x/sun.y;
+    this.sz=sun.z/sun.y;
+    for (let z=0;z<SIDE;z++) for (let x=0;x<SIDE;x++) {
+      this.receiver[x+z*SIDE]=sunlight((x+.5-SIDE/2)*STEP,.06,(z+.5-SIDE/2)*STEP);
+    }
+  }
+
+  clear() {
+    this.direct.fill(0);
+    this.contact.fill(0);
+  }
+
+  add(center, field, growth, drift, heads, opacity, pressure) {
+    if (opacity<=.001 || growth.x<.05) return;
+    const size=growth.x, reach=5.15*size;
+    const X=center.x/STEP+SIDE/2-.5, Z=center.z/STEP+SIDE/2-.5;
+    const fade=drift.w;
+    for (let y=-4;y<=10;y+=2) {
+      const height=center.y+y*CELL;
+      if (height<0) continue;
+      const px=X-height*this.sx/STEP, pz=Z-height*this.sz/STEP;
+      const qy=((y*CELL+1.28*(1-size))/size-drift.y)*.302;
+      if (qy>1.05) break;
+      const lift=.26+.74*Math.min(1,(y+4)/10);
+      for (let z=-14;z<=14;z+=2) for (let x=-14;x<=14;x+=2) {
+        const at=4*(H+x+N*(H+y+N*(H+z)));
+        const travel=field[at]/32;
+        if (travel>=reach+.4 || (!field[at+1] && height>.8)) continue;
+        const qx=(x*CELL/size-lift*drift.x)*.21;
+        const qz=(z*CELL/size-lift*drift.z)*.21;
+        const r2=qx*qx+qz*qz;
+        let edge=Math.min(r2+(qy+.28)**2*2.5,r2+qy*qy+.247);
+        if (qy>-.3) for (let j=0;j<heads.length;j++) {
+          const h=heads[j];
+          edge=Math.min(edge,(qx-h.x)**2+(qy-h.y)**2+(qz-h.z)**2+.46);
+        }
+        let mass=opacity*Math.min(1,(reach+.4-travel)/.8)
+                  *Math.min(1,(.84-edge-.38*fade)*2.3);
+        if (mass<=0) continue;
+        if (pressure) {
+          // The sheltered side retains its shadow when a blast opens
+          // only one side of the cloud. Reuse the pressure travel maps.
+          for (let j=0;j<2;j++) {
+            const wave=pressure.waves.value[j];
+            if (!wave.w) break;
+            const dx=x*CELL-wave.x, dy=y*CELL-wave.y, dz=z*CELL-wave.z;
+            const recover=j ? pressure.waveTimes.value.y : pressure.waveTimes.value.x;
+            const low=Math.max(0,Math.min(1,(.31-y*CELL)/1.5));
+            const high=Math.max(0,Math.min(1,(y*CELL+.41)/1.71));
+            const radius=wave.w*(1+.14*high-.45*low*recover);
+            const dist=Math.sqrt(dx*dx+dy*dy+dz*dz);
+            if (dist>=radius) continue;
+            const map=j ? pressure.secondPath : pressure.firstPath;
+            const ix=H+Math.round(dx/PRESSURE_CELL), iy=H+Math.round(dy/PRESSURE_CELL);
+            const iz=H+Math.round(dz/PRESSURE_CELL);
+            const extra=map.value.image.data[ix+N*(iy+N*iz)]/32;
+            mass*=Math.max(0,Math.min(1,((dist+extra)/radius-.67)/.33));
+          }
+        }
+        if (height<.8) splat(this.contact,X+x/2,Z+z/2,mass*(1-height/.8));
+        if (field[at+1]) splat(this.direct,px+x/2,pz+z/2,mass);
+      }
+    }
+  }
+
+  finish() {
+    const d=this.direct, c=this.contact;
+    for (let i=SIDE+1;i<d.length-SIDE-1;i++) {
+      // Do not subtract sunlight twice under a roof or behind cover.
+      const shade=this.receiver[i] ? .4*d[i]+.15*(d[i-1]+d[i+1]+d[i-SIDE]+d[i+SIDE]) : 0;
+      this.data[i]=Math.round(255*Math.min(1,.37*Math.min(1,c[i])+.86*shade/(1.25+shade)));
+    }
+  }
+}

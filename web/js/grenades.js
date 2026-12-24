@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { TRACER_LENGTH, TRACER_SPEED } from './effects.js';
 import { HEADER, STRIDE, TICK_HZ } from './core.js';
-import { GRID, EXTENT, PRESSURE_CELL, pressureField, lampField, smokeField, sunVisibility } from './smoke-field.js';
+import { GRID, EXTENT, GroundShade, SHADE_SPAN, PRESSURE_CELL, pressureField, lampField, smokeField, sunVisibility } from './smoke-field.js';
 
 const V = THREE.Vector3;
 const bits = [64, 128];
@@ -923,6 +923,7 @@ export class Grenades {
     this.cancel();
     this.clouds.length = 0;
     this.previousMask = 0;
+    if (this.groundShade) this.world.smokeShadows.scale.value = 0;
     this.world.smokeShadows.opacity.set(0,0,0,0);
     for (const shadow of this.world.smokeShadows.volumes) shadow.w = 0;
     for (const item of this.items) if (item) {
@@ -944,6 +945,13 @@ export class Grenades {
     this.lamps = {map, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
                   scale:new V(1/(nx*cell),1/(ny*cell),1/(nz*cell))};
     this.sunlight = sunVisibility(this.world.smokeObstacles,this.world.sunDirection);
+    if (this.world.smokeShadows.ground) {
+      const shade = this.groundShade = new GroundShade(this.sunlight,this.world.sunDirection);
+      const texture = new THREE.DataTexture(shade.data,shade.side,shade.side,THREE.RedFormat);
+      texture.minFilter = texture.magFilter = THREE.LinearFilter;
+      texture.needsUpdate = true;
+      this.world.smokeShadows.ground.value = texture;
+    }
     for (const kind of [0,1]) {
       const item = this.items[kind] = this.create(kind);
       const {effect,body} = item;
@@ -1022,6 +1030,7 @@ export class Grenades {
     opacity.set(0,0,0,0);
     for (const shadow of shadows) shadow.w = 0;
     let nShadows=0;
+
     const base = HEADER + info[0] * STRIDE;
     const mask = info[base + local * 9];
     const thrown = (this.previousMask ?? 0) & ~mask;
@@ -1120,6 +1129,7 @@ export class Grenades {
         continue;
       }
       const u = effect.material.uniforms;
+      if (!this.clouds.length) this.groundShade?.clear();
       this.clouds.push(effect);
       const center = effect.position;
       center.y += 1.28;
@@ -1219,8 +1229,10 @@ export class Grenades {
       u.motion.value.set(pulse,clock,1-Math.exp(-1.55*age),opacityAtAge*(1-.63*fade));
       const wind = .34*THREE.MathUtils.smoothstep(age,.45,10.5)+.94*fade;
       const drift = u.drift.value.set(wind,.85*fade,-.42*wind,fade);
+      const remaining = ramp(floorEdge,-4.5,-.5);
+      this.groundShade?.add(center,u.fillMap.value.image.data,u.growth.value,drift,heads,
+                            opacityAtAge,front.w ? u : null);
       if (nShadows<shadows.length) {
-        const remaining = THREE.MathUtils.smoothstep(floorEdge,-4.5,-.5);
         const radius = 3.9*size*(1-.32*fade)*Math.sqrt(remaining);
         const shadowOpacity = remaining*opacityAtAge;
         if (radius>.08 && shadowOpacity>.001) {
@@ -1243,6 +1255,14 @@ export class Grenades {
         u.tracks.value[count++].set(d.x,d.y,d.z,h.length);
       }
       while (count < 4) u.cuts.value[count++].w = 0;
+    }
+    if (this.groundShade) {
+      const {ground,scale} = this.world.smokeShadows;
+      scale.value = this.clouds.length ? 1/SHADE_SPAN : 0;
+      if (this.clouds.length) {
+        this.groundShade.finish();
+        ground.value.needsUpdate = true;
+      }
     }
     joinClouds(this.clouds);
     return thrown;

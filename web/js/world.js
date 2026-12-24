@@ -313,29 +313,15 @@ void surface() {
 // Forward-scattered light in the port haze. Use the view ray so turning
 // away from the sun leaves the opposite side of the yard readable.
 const sunRay = new THREE.Vector3(0.39, 0.265, 1).normalize();
-// Project a soft, sun-aligned footprint onto the yard. The radius follows
-// the actual plume, including its collapse when a frag clears the smoke.
+// The shared map already accounts for solid cover and the sun angle.
 function addSmokeShade(shader, shadows) {
-  shader.uniforms.uSmoke = { value: shadows.volumes };
-  shader.uniforms.uSmokeOpacity = { value: shadows.opacity };
-  shader.fragmentShader = 'uniform vec4 uSmoke[4]; uniform vec4 uSmokeOpacity;\n' + shader.fragmentShader.replace(
+  shader.uniforms.uSmokeGround = shadows.ground;
+  shader.uniforms.uSmokeScale = shadows.scale;
+  shader.fragmentShader = 'uniform sampler2D uSmokeGround; uniform float uSmokeScale;\n' + shader.fragmentShader.replace(
     '#include <opaque_fragment>', `
-      if (uSmoke[0].w>0.) {
+      if (uSmokeScale>0.) {
         vec3 positionWS = cameraPosition - vViewPosition * mat3(viewMatrix);
-        float obscured = 0.;
-        vec4 opacity = uSmokeOpacity;
-        for (int i=0; i<4; i++) {
-          vec4 s = uSmoke[i];
-          if (s.w<=0.) break;
-          vec3 v = s.xyz-positionWS;
-          // Closest approach of the sun ray, restricted to the lower plume.
-          float t = clamp(dot(v,uDaylight),0.,s.w*1.42);
-          vec3 d = v-t*uDaylight;
-          d.y *= 1.38;
-          float shade = 1.-smoothstep(.18*s.w*s.w,1.24*s.w*s.w,dot(d,d));
-          obscured = max(obscured, opacity.x*shade*(1.-smoothstep(.55*s.w,1.6*s.w,t)));
-          opacity = opacity.yzwx;
-        }
+        float obscured = texture2D(uSmokeGround,positionWS.xz*uSmokeScale+.5).r;
         outgoingLight *= 1.-obscured*vec3(.48,.43,.36);
       }
       #include <opaque_fragment>`);
@@ -682,6 +668,7 @@ export class World {
     this.raycaster = new THREE.Raycaster();
     this.sunDirection = sunRay.clone().negate();
     this.smokeShadows = {
+      ground: {value:null}, scale: {value:0},
       volumes: Array.from({length:4},()=>new THREE.Vector4(0,0,0,0)),
       opacity: new THREE.Vector4(0,0,0,0),
     };
