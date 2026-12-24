@@ -53,6 +53,19 @@ assert.equal(data[at(0,2,7)],direct);
 // A wall outside the 10.56 m smoke grid should still intercept sunlight.
 const sun = {x:.39,y:.265,z:1};
 const wall = box([3.9,3,10],[1,3,.2]);
+// Fractional visibility across the outermost blocker must be continuous,
+// including where the old nearest-texel test switches from shadow to sun.
+const edgeLight=sunVisibility([wall],sun);
+const samples=Array.from({length:11},(_,i)=>edgeLight(.87+.04*i,0,0,true));
+assert.equal(samples[0],0);
+assert.equal(samples.at(-1),255);
+for (let i=1;i<samples.length;i++) {
+  const gain=samples[i]-samples[i-1];
+  assert.ok(gain>=0 && gain<50);
+}
+assert.equal(edgeLight(1.05,0,0),0);
+assert.equal(edgeLight(1.09,0,0),255);
+assert.equal(edgeLight(1.05+sun.x*12,sun.y*12,12,true),255);
 fill(wall);
 assert.equal(data[at(0,0,0)+1],0);
 assert.equal(data[at(8,0,0)+1],255);

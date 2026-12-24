@@ -562,16 +562,19 @@ function volume(mobile, shadows, lamps, flashCount) {
         // Multiple scattering in shade and reflected light off the yard.
         float bounce = (1.-field.g)*(.4+.6*field.b) * (.64-.33*q.y);
         float pocket = clamp(.41+.59*transmission+folds*.81,.2,1.);
+        // Sunlit aerosol spills warm light into the adjacent shadow.
+        // Exposed rolls pick up more of it than the cavities beneath them.
+        float spill = field.a*sunlight*(.56+.87*pocket+.72*sky);
         vec3 color = mix(vec3(.005,.009,.017),vec3(.058,.103,.176),sky)*(.54+.46*pocket)
                    + vec3(.637,.412,.211)*mix(sun*sun,fill*lit,.32+.32*frontLit)*(1.-occlusion)
-                   + vec3(.159,.093,.042)*field.a*sunlight
+                   + vec3(.237,.119,.048)*spill
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
                    + vec3(.05,.028,.012)*field.g*sky;
         // Cool sky fills the exposed shoulders in shade. Keep the warm
         // bounce at ground level, and preserve enclosed interiors.
         float skylit = (1.-field.g)*field.b;
-        color += skylit*(vec3(-.010,.002,.012) + (sky-.42)*vec3(.019,.030,.045));
+        color += skylit*(vec3(-.003,.002,.004) + (sky-.42)*vec3(.019,.030,.045));
         color = max(vec3(0.),color);
         // Forward scattering peaks on sunlit, optically thin folds.
         float mu = max(0.,sunAngle);
@@ -1209,6 +1212,17 @@ export class Grenades {
       heads[1].set(.37+.06*bx,.29+.12*rise+.073*by,-.09+.052*ay);
       heads[2].set(-.16+.06*ax,.22+.23*rise-.068*ay,-.36-.058*bx);
       heads[3].set(.18-.053*by,.05+.19*rise-.078*by,.45+.068*ax);
+      // Each roll rises on the inside and spills over its own crest.
+      // Stagger the crests so the crown stays broken after ignition.
+      const overturn = ramp(age,.4,1.1)*(1-ramp(age,8,12));
+      for (let j=0;j<4;j++) {
+        const head = heads[j];
+        const angle = (2.14-.16*j)*age + 2.4*j + center.x*.68-center.z*.31;
+        const outward = 1-.21*overturn*Math.cos(angle);
+        head.x *= outward;
+        head.z *= outward;
+        head.y += .127*overturn*Math.sin(angle);
+      }
       if (age < .8) {
         const spin = (.46*Math.sin(center.x*1.7+center.z*.58)+.34)*(1-ramp(age,.08,.8));
         const c = Math.cos(spin), s = Math.sin(spin);

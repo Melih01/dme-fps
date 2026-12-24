@@ -95,6 +95,8 @@ export function sunVisibility(obstacles, sun) {
     planes.push({u,v,x0,x1,y0,y1,axes,p,h});
   }
   if (!planes.length) return () => 255;
+  // Include the filter footprint even for the outermost blocker.
+  left-=2; right+=2; top+=2; bottom-=2;
   const width=right-left+1;
   const depth=new Float32Array(width*(top-bottom+1)).fill(-Infinity);
   for (const {u,v,x0,x1,y0,y1,axes,p,h} of planes) {
@@ -117,10 +119,22 @@ export function sunVisibility(obstacles, sun) {
       if (near<=far) depth[index]=Math.max(depth[index],p[2]+far);
     }
   }
-  return (x,y,z) => {
-    const u=Math.round((x-sx*z)*scale), v=Math.round((y-sy*z)*scale);
+  // Filter visibility, not blocker depth. Project the smoke voxel's
+  // footprint once when its field is built. Fractional weights keep the
+  // penumbra anchored in the yard as the canister moves between cells.
+  function visible(i,z) { return depth[i]>z ? 0 : 1; }
+  function row(i,z,fx) {
+    return visible(i-1,z)*(.5-fx)+visible(i,z)+visible(i+1,z)*(.5+fx);
+  }
+  return (x,y,z,volume=false) => {
+    const px=(x-sx*z)*scale, py=(y-sy*z)*scale;
+    const u=Math.round(px), v=Math.round(py);
     if (u<left || u>right || v<bottom || v>top) return 255;
-    return depth[u-left+(v-bottom)*width]>z+.08 ? 0 : 255;
+    const i=u-left+(v-bottom)*width;
+    if (!volume || u===left || u===right || v===bottom || v===top) return 255*visible(i,z+.08);
+    const fx=px-u, fy=py-v;
+    z+=.08;
+    return Math.round(63.75*(row(i-width,z,fx)*(.5-fy)+row(i,z,fx)+row(i+width,z,fx)*(.5+fy)));
   };
 }
 
@@ -154,7 +168,7 @@ function indirectSun(data) {
   for (let i=0;i<COUNT;i++) {
     if (!data[4*i+1]) { warmth[i]=0; continue; }
     warmth[i]=solid[i-N] || solid[i-1] || solid[i+1] || solid[i-ROW] ||
-      solid[i+ROW] || solid[i+N] ? 255 : 90;
+      solid[i+ROW] || solid[i+N] ? data[4*i+1] : Math.round(data[4*i+1]*90/255);
   }
   // propagate() leaves the outermost layer unreachable on every
   // axis. Its zero warmth separates rows and planes during each sweep.
@@ -170,7 +184,10 @@ function indirectSun(data) {
   }
   for (let i=0;i<COUNT;i++) {
     const at=i*4;
-    if (!data[at+1] && data[at+2]>1) data[at+3]=Math.min(255,Math.max(0,warmth[i]-5)*2);
+    if (data[at+1]<255 && data[at+2]>1) {
+      const indirect=Math.min(255,Math.max(0,warmth[i]-5)*2);
+      data[at+3]=Math.round(indirect*(1-data[at+1]/255));
+    }
   }
 }
 
@@ -361,7 +378,7 @@ export function smokeField(center, obstacles, sunlight, data, outlet) {
     data[offset]=Math.min(255,Math.round(travel*32));
     if (travel>5.9) continue;
     const wx=ox+x*CELL, wy=oy+y*CELL, wz=oz+z*CELL;
-    data[offset+1]=sunlight(wx,wy,wz);
+    data[offset+1]=sunlight(wx,wy,wz,true);
     data[offset+2]=skylight[i];
   }
   indirectSun(data);
@@ -429,6 +446,7 @@ export class GroundShade {
         }
         let mass=opacity*Math.min(1,(reach+.4-travel)/.8)
                   *Math.min(1,(.84-edge-.38*fade)*2.3);
+        if (height>.8) mass*=field[at+1]/255;
         if (mass<=0) continue;
         if (pressure) {
           // The sheltered side retains its shadow when a blast opens
