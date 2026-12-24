@@ -685,6 +685,7 @@ export class World {
 
   async load(url) {
     const level = await (await fetch(url)).json();
+    this.smokeMaterials = MATERIALS;
     this.smokeObstacles = level.boxes.filter(b => b.solid);
     this.spawns = level.spawns;
     const detailed = new Set();

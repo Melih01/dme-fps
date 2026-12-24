@@ -192,10 +192,12 @@ function indirectSun(data) {
 }
 
 // Use the same oriented cover for diffusion and lamp visibility.
-function rasterize(mask, obstacles, cell, ox, oy, oz, nx, ny, nz) {
+function rasterize(mask, obstacles, cell, ox, oy, oz, nx, ny, nz, tag=false) {
+  let id=0;
   const low = n => Math.max(0, Math.floor(n / cell));
   const high = (n,size) => Math.min(size-1, Math.ceil(n / cell));
   for (const {p, h, q} of obstacles) {
+    id++;
     const [a,b,c,w] = q;
     const xx = 1-2*(b*b+c*c), xy = 2*(a*b-c*w), xz = 2*(a*c+b*w);
     const yx = 2*(a*b+c*w), yy = 1-2*(a*a+c*c), yz = 2*(b*c-a*w);
@@ -218,7 +220,7 @@ function rasterize(mask, obstacles, cell, ox, oy, oz, nx, ny, nz) {
       for (let x=xmin;x<=xmax;x++) {
         const dx = x*cell-x0;
         if (Math.abs(xx*dx+yx*dy+zx*dz)<=u && Math.abs(xy*dx+yy*dy+zy*dz)<=v &&
-            Math.abs(xz*dx+yz*dy+zz*dz)<=t) mask[x+nx*(y+z*ny)] = 1;
+            Math.abs(xz*dx+yz*dy+zz*dz)<=t) mask[x+nx*(y+z*ny)] = tag ? id : 1;
       }
     }
   }
@@ -233,15 +235,48 @@ function clearPath(mask,nx,ny,x,y,z,dx,dy,dz,steps) {
   return true;
 }
 
+// Scatter the colour of exposed faces into nearby air. Stop each ray at
+// the next solid so opposite sides of thin cover stay independently lit.
+function bounceLight({data,nx,ny,nz,cell,ox,oy,oz},mask,obstacles,{materials,sun,sunlight}) {
+  const faces=[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+  for (const [dx,dy,dz] of faces) {
+    const stride=dx+nx*(dy+ny*dz);
+    const cosine=Math.max(0,-dx*sun.x-dy*sun.y-dz*sun.z);
+    for (let z=0;z<nz;z++) for (let y=0;y<ny;y++) for (let x=0;x<nx;x++) {
+      const i=x+nx*(y+ny*z);
+      if (!mask[i] || mask[i+stride]) continue;
+      const material=materials[obstacles[mask[i]-1].m];
+      if (!material) continue;
+      const reach=Math.min(8,dx ? (dx>0 ? nx-1-x : x) :
+                             dy ? (dy>0 ? ny-1-y : y) : (dz>0 ? nz-1-z : z));
+      if (!reach) continue;
+      const direct=cosine && cosine*sunlight(ox+(x+dx)*cell,oy+(y+dy)*cell,oz+(z+dz)*cell)/255;
+      const diffuse=1-.48*(material.metal || 0);
+      const [r,g,b]=material.base;
+      const tint=[r*(.17+.57*direct),g*(.135+.40*direct),b*(.115+.24*direct)];
+      for (let k=1;k<=reach;k++) {
+        const j=i+k*stride;
+        if (mask[j]) break;
+        const power=255*255*diffuse*((9-k)/8)**2;
+        for (let c=0;c<3;c++) {
+          const index=4*j+c;
+          data[index]=Math.min(255,Math.round(Math.sqrt(data[index]**2+power*tint[c])));
+        }
+      }
+    }
+  }
+}
+
 // Baked once at level load. Half-metre cells span the yard, including
 // the space above the roofs. RGB stores additive irradiance in linear
 // light with a square-root encoding for dim falloff.
-export function lampField(obstacles, lights) {
+export function lampField(obstacles, lights, bounce) {
   const cell=.5, nx=112, ny=20, nz=112;
   const ox=-27.75, oy=.25, oz=-27.75;
-  const mask=new Uint8Array(nx*ny*nz);
+  const mask=new Uint16Array(nx*ny*nz);
   const data=new Uint8Array(mask.length*4);
-  rasterize(mask,obstacles,cell,ox,oy,oz,nx,ny,nz);
+  rasterize(mask,obstacles,cell,ox,oy,oz,nx,ny,nz,!!bounce);
+  if (bounce) bounceLight({data,nx,ny,nz,cell,ox,oy,oz},mask,obstacles,bounce);
   for (const {p,range,energy,color} of lights) {
     const cx=(p[0]-ox)/cell, cy=(p[1]-oy)/cell, cz=(p[2]-oz)/cell;
     const r=Math.min(7,range)/cell;

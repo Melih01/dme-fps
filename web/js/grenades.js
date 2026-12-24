@@ -983,14 +983,16 @@ export class Grenades {
   }
 
   warmUp(camera) {
-    const {data,nx,ny,nz,cell,ox,oy,oz} = lampField(this.world.smokeObstacles,this.world.smokeLights);
+    this.sunlight = sunVisibility(this.world.smokeObstacles,this.world.sunDirection);
+    const {data,nx,ny,nz,cell,ox,oy,oz} = lampField(this.world.smokeObstacles,this.world.smokeLights,{
+      materials:this.world.smokeMaterials, sun:this.world.sunDirection, sunlight:this.sunlight
+    });
     const map = new THREE.Data3DTexture(data,nx,ny,nz);
     map.minFilter = map.magFilter = THREE.LinearFilter;
     map.unpackAlignment = 1;
     map.needsUpdate = true;
     this.lamps = {map, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
                   scale:new V(1/(nx*cell),1/(ny*cell),1/(nz*cell))};
-    this.sunlight = sunVisibility(this.world.smokeObstacles,this.world.sunDirection);
     if (this.world.smokeShadows.ground) {
       const shade = this.groundShade = new GroundShade(this.sunlight,this.world.sunDirection);
       const texture = new THREE.DataTexture(shade.data,shade.side,shade.side,THREE.RedFormat);

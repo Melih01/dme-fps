@@ -75,12 +75,22 @@ assert.equal(data[at(0,-1,0)+3],0);
 const roof = box([0,1.36,0],[2,.16,2]);
 const warm = {p:[0,3,0],range:8,energy:2,color:[1,.72,.42]};
 const cool = {...warm,color:[.45,.85,1]};
-function sampleLamps(obstacles,lights,point=[0,.75,0]) {
-  const {data,nx,ny,cell,ox,oy,oz}=lampField(obstacles,lights);
+function sampleLamps(obstacles,lights,point=[0,.75,0],bounce) {
+  const {data,nx,ny,cell,ox,oy,oz}=lampField(obstacles,lights,bounce);
   const [x,y,z]=point.map((p,i)=>Math.round((p-[ox,oy,oz][i])/cell));
   const index=4*(x+nx*(y+ny*z));
   return Array.from(data.slice(index,index+3));
 }
+const paint={red:{base:[.5,.1,.07]},blue:{base:[.07,.2,.42]}};
+const bounce={materials:paint,sun:{x:-1,y:0,z:0},sunlight:()=>255};
+const panel={...box([-1,1,0],[.25,1,2]),m:'red'};
+const reflected=sampleLamps([panel],[],undefined,bounce);
+const shaded=sampleLamps([panel],[],undefined,{...bounce,sunlight:()=>0});
+const ocean=sampleLamps([{...panel,m:'blue'}],[],undefined,bounce);
+assert.ok(reflected[0]>shaded[0] && shaded[0]>shaded[2]);
+assert.ok(ocean[2]>ocean[0]);
+assert.deepEqual(sampleLamps([panel],[],[4,.75,0],bounce),[0,0,0]);
+assert.deepEqual(sampleLamps([panel,box([0,1,0],[.25,1,2])],[],[1,.75,0],bounce),[0,0,0]);
 const amber=sampleLamps([],[warm]), blue=sampleLamps([],[cool]);
 assert.ok(amber[0]>amber[1] && amber[1]>amber[2] && amber[2]>0);
 assert.ok(blue[2]>blue[1] && blue[1]>blue[0] && blue[0]>0);
