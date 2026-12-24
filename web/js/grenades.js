@@ -364,6 +364,21 @@ function volume(mobile, shadows, lamps, flashCount) {
           float extra = i==0 ? texture(firstPath,coords).r : texture(secondPath,coords).r;
           if (extra>.94) continue;
           float d = (dist+extra*(255./32.))/max(.001,pressure);
+          vec3 normal = delta/max(.01,dist);
+          // Advect a broken front in the frame of the blast. Sample in
+          // world space so neighbouring plumes share the same returning
+          // streams. Taper before the outer cutoff and at final collapse.
+          vec3 turn = vec3(0.);
+          if (recovery>0. && d<1.12) {
+            float returnFlow = recovery*smoothstep(.4,2.5,pressure)
+                             *(1.-smoothstep(.83,1.12,d));
+            vec3 source = (local+center)*.063 + normal*(.085*recovery)
+                        - vec3(0.,.047*recovery,0.);
+            vec4 eddies = texture(noiseMap,source);
+            turn = (eddies.rgb-.5)*returnFlow;
+            d += clamp((eddies.a-.66)*.62 + dot(eddies.rgb-.5,normal)*.32,
+                       -.18,.21)*returnFlow - .105*returnFlow;
+          }
           if (d<.49) discard;
           gap = min(gap,d);
           // Roll the compressed lip up and back into the cavity. A smooth
@@ -371,10 +386,10 @@ function volume(mobile, shadows, lamps, flashCount) {
           float rim = 1.-smoothstep(.025,.35,abs(d-.88));
           float weight = rim*smoothstep(.0,1.5,pressure);
           ring = max(ring,weight);
-          vec3 normal = delta/max(.01,dist);
           vec3 riseAlongRim = vec3(0.,1.,0.)-normal*normal.y;
           push += (normal*(.54-.96*recovery-.19*local.y)
-                  + riseAlongRim*(.27+.36*recovery+.75*(d-.86)))*weight;
+                  + riseAlongRim*(.27+.36*recovery+.75*(d-.86))
+                  + cross(normal,turn)*1.35)*weight;
           exposed = max(exposed,-dot(delta,sunDir)*weight/max(.01,dist));
         }
         vec4 field = texture(fillMap,local/EXTENT+.5);

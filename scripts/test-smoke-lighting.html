@@ -236,6 +236,18 @@ function check(mobile, wall, slit=null) {
     info[frag]=96;
     const late=render(0,0,2)[2];
     if (Math.abs(held-late)>1 || grenades.blasts.length!==1) throw Error('lost late pressure');
+    // Sample the front as it rolls back across the sightline. Replaying
+    // the same snapshot must reconstruct it without integrating local time.
+    info[frag]=115;
+    const returning=render(0,0,19)[2];
+    info[frag]=145;
+    const filled=render(0,0,30)[2];
+    info[frag]=115;
+    const replay=render(0,0,1)[2];
+    if (returning<=held || returning>=closed*.85 ||
+        Math.abs(filled-closed)>2 || Math.abs(replay-returning)>1) {
+      throw Error(JSON.stringify({mobile,held,returning,filled,closed,replay}));
+    }
     info[frag+1]=2;
     render(0,0,1);
     if (grenades.blasts[0].start.x!==2) throw Error('stale pressure origin');
