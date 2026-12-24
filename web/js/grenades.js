@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TRACER_LENGTH, TRACER_SPEED } from './effects.js';
 import { HEADER, STRIDE, TICK_HZ } from './core.js';
 import { GRID, EXTENT, smokeField, sunVisibility } from './smoke-field.js';
 
@@ -84,7 +85,7 @@ function volume(mobile) {
       seed: { value: new V() },
       waves: { value: [new THREE.Vector4(0,0,0,0),new THREE.Vector4(0,0,0,0)] },
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
-      ends: { value: Array.from({length: 4}, () => new V()) },
+      tracks: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
     },
     defines: { CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
@@ -186,7 +187,10 @@ function volume(mobile) {
       uniform vec3 sunDir;
       uniform vec4 cuts[4], waves[2], waveTimes, glow;
       uniform vec3 seed;
-      uniform vec3 ends[4];
+      uniform vec4 tracks[4];
+      const float speed = ${TRACER_SPEED.toFixed(1)};
+      const float lead = ${TRACER_LENGTH.toFixed(1)};
+      const float lifetime = ${WAKE_LIFE.toFixed(3)};
 
       // A low skirt feeds several rolling heads. Their relative heights
       // change as the impulse dies and the central column overtakes them.
@@ -255,6 +259,40 @@ function volume(mobile) {
         vec3 axis = parcel.xzy * vec3(.075,.075,.06) + seed;
         vec4 a0 = texture(noiseMap,axis+vec3(.013,.007,-.054)*clock);
         vec3 eddy = a0.rgb-.5;
+        // Follow the tracer head along a finite segment. Use the largest
+        // displacement so that overlapping bursts never add light or rims.
+        float channel = 1., curl = 0., spark = 0.;
+        vec3 entrained = vec3(0.);
+        for(int i=0;i<4;i++){
+          if (cuts[i].w<=0.) break;
+          vec3 a = local-cuts[i].xyz;
+          vec3 dir = tracks[i].xyz;
+          float along = clamp(dot(a,dir),0.,tracks[i].w);
+          vec3 offset = a-dir*along;
+          if (dot(offset,offset)>1.44) continue;
+          float elapsed = cuts[i].w-max(0.,along-lead)/speed;
+          if (elapsed<=0. || elapsed>=lifetime) continue;
+          float closing = smoothstep(0.,lifetime,elapsed);
+          float radius = .56*(1.-closing);
+          vec3 drift = eddy*(.22+.36*closing) + vec3(0.,.26*closing,0.);
+          vec3 delta = offset-drift;
+          float dist = length(delta);
+          // Vary the rim along the wake without moving the impact point.
+          float fold = dot(delta,eddy.yzx)/max(.05,dist);
+          float depth = dist-radius*(.76+1.15*(a0.a-.67)+.53*fold);
+          float remaining = smoothstep(0.,.12,radius);
+          channel = min(channel,mix(1.,smoothstep(-.12,.12,depth),remaining));
+          float lip = (1.-smoothstep(.02,.29,abs(depth-.06)))*remaining;
+          if (lip>curl) {
+            // Return flow curls around the axis, lifting the trailing wisps.
+            vec3 tangent = cross(dir,delta);
+            entrained = lip*(dir*.13 + tangent*(.32+closing) + vec3(0.,.15*closing,0.));
+            curl = lip;
+          }
+          exposed = max(exposed,lip*max(0.,-dot(delta,sunDir))/max(dist,.04));
+          spark = max(spark,lip*(1.-smoothstep(.0,.042,elapsed)));
+        }
+        parcel -= entrained;
         float radial = max(.01,length(parcel.xz));
         // Let the rolling front climb and move outward after ignition.
         // The same displaced shape drives both extinction and sun shadow.
@@ -298,23 +336,8 @@ function volume(mobile) {
           float d = gap + clamp(breakup,-.21,.17);
           density *= smoothstep(.67,1.,d)*(1.+.36*ring);
         }
-        for(int i=0;i<4;i++){
-          if(cuts[i].w <= 0.0) continue;
-          vec3 a = local - cuts[i].xyz, b = ends[i] - cuts[i].xyz;
-          float t = clamp(dot(a,b)/max(.0001,dot(b,b)),0.,1.);
-          vec3 fromAxis = a-b*t;
-          float radius = cuts[i].w;
-          if (dot(fromAxis,fromAxis)>radius*radius*4.) continue;
-          // Fine eddies drag the wake upwards as it closes. Only the
-          // fresh edge scatters the flash; the channel itself stays clear.
-          float closing = 1.-radius/.56;
-          fromAxis -= radius*closing*(eddy*1.45+vec3(0.,.58,0.));
-          float d = length(fromAxis)/radius + (f-.67)*.56;
-          float rim = 1.-smoothstep(.89,1.4,d);
-          density *= smoothstep(.56,1.,d)*(1.+.24*rim);
-          exposed = max(exposed,rim*max(0.,-dot(fromAxis,sunDir))/max(radius,.001));
-          flash += .095*smoothstep(.5,.56,radius)*(1.-smoothstep(.76,1.7,d));
-        }
+        density *= channel*(1.+.23*curl);
+        flash += .067*spark;
         density *= smoothstep(-1.39,-1.04,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade);
         // Estimate self-shadowing from the actual lobes along the sun ray.
         // A bump which protrudes beyond the next fold catches direct light.
@@ -670,7 +693,11 @@ export class Grenades {
       this.blasts.unshift({start: start.clone(), left: PRESSURE_LIFE-age});
       return;
     }
-    this.holes.unshift({ray: new THREE.Line3(start.clone(),end.clone()), left: WAKE_LIFE});
+    const length = start.distanceTo(end);
+    if (length<.001) return;
+    const life = WAKE_LIFE + Math.max(0,length-TRACER_LENGTH)/TRACER_SPEED;
+    const direction = end.clone().sub(start).multiplyScalar(1/length);
+    this.holes.unshift({start:start.clone(), direction, length, life, left:life});
     if (this.holes.length > 16) this.holes.pop();
   }
 
@@ -818,14 +845,17 @@ export class Grenades {
         if (radius>.08) shadows[nShadows++].set(center.x,body.position.y+1.28*size,center.z,radius);
       }
       let count = 0;
-      for (const {ray,left} of this.holes) {
+      for (const h of this.holes) {
         if (count === 4) break;
-        if (WAKE_LIFE-left > age+dt) continue;
-        const end = u.ends.value[count];
-        if (ray.closestPointToPoint(center,true,end).distanceToSquared(center)>30) continue;
-        const a = ray.start;
-        u.cuts.value[count++].set(a.x-center.x,a.y-center.y,a.z-center.z,.56*THREE.MathUtils.smoothstep(left,0,WAKE_LIFE));
-        end.copy(ray.end).sub(center);
+        const elapsed = h.life-h.left;
+        if (elapsed>age+dt || elapsed<=0) continue;
+        const a = h.start, d = h.direction;
+        const x=center.x-a.x, y=center.y-a.y, z=center.z-a.z;
+        const along = Math.max(0,Math.min(x*d.x+y*d.y+z*d.z,h.length));
+        if ((x-d.x*along)**2+(y-d.y*along)**2+(z-d.z*along)**2>30) continue;
+        if (along-5>TRACER_LENGTH+TRACER_SPEED*elapsed) continue;
+        u.cuts.value[count].set(-x,-y,-z,elapsed);
+        u.tracks.value[count++].set(d.x,d.y,d.z,h.length);
       }
       while (count < 4) u.cuts.value[count++].w = 0;
     }

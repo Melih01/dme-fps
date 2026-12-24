@@ -3,8 +3,8 @@
 import * as THREE from 'three';
 import { softTexture, srgb } from './world.js';
 
-const TRACER_SPEED = 260;
-const TRACER_LENGTH = 7;
+export const TRACER_SPEED = 260;
+export const TRACER_LENGTH = 7;
 const SPARKS = 320;
 const DUST = 64;
 
