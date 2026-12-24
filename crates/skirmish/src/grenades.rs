@@ -1,6 +1,10 @@
 use super::*;
 use sim_physics::rapier::{QueryFilter, Ray};
 
+// Keep the detonation in snapshots through the last smoke pressure tick.
+// The client hides the fireball after 36 ticks. Only phase -1 -> 1 deals damage.
+pub(super) const PRESSURE_TICKS: i32 = 203;
+
 /// Negative phase counts down the fuse, positive phase ages the effect.
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 #[repr(C)]
@@ -28,7 +32,7 @@ impl Grenade {
         }
         if self.phase > 0 {
             self.phase += 1;
-            if self.phase > [36, 840][kind] {
+            if self.phase > [PRESSURE_TICKS, 840][kind] {
                 self.phase = 0;
             }
             return false;

@@ -400,7 +400,8 @@ impl Game for Skirmish {
     /// 5: throwable utility and blast damage.
     /// 6: independent grenade refills after 30 seconds.
     /// 7: retain the firing tick and origin across snapshots.
-    const RULES: u32 = 7;
+    /// 8: retain the frag phase until smoke pressure has dissipated.
+    const RULES: u32 = 8;
 
     fn register(layout: &mut LayoutBuilder) {
         layout.component::<Player>("Player").resource::<Match>("Match");
@@ -961,6 +962,20 @@ mod tests {
             sim.step(&[input]);
         }
         assert_eq!(players(&sim)[0].grenades[1].phase, 0);
+    }
+
+    #[test]
+    fn pressure_survives_the_fireball_without_a_second_blast() {
+        let sim = Sim::<Skirmish>::new(SessionConfig { seed: 7, players: 2 });
+        let mut frag = Grenade::zeroed();
+        frag.phase = -1;
+        assert!(frag.advance(&sim.world, 0));
+        for expected in 2..=203 {
+            assert!(!frag.advance(&sim.world, 0));
+            assert_eq!(frag.phase, expected);
+        }
+        assert!(!frag.advance(&sim.world, 0));
+        assert_eq!(frag.phase, 0);
     }
 
     #[test]

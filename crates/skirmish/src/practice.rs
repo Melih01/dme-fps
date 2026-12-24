@@ -2,9 +2,10 @@
 use super::*;
 use sim_core::Sim;
 
-// Equal to an eight-player match's projectile budget. Eight throws of one kind
-// take at least 208 ticks, longer than either fuse or the entire frag effect.
-const SLOTS: usize = 8;
+// At the fastest throw interval a frag needs a slot for its 108-tick
+// fuse plus the pressure tail. Keep the eight-cloud rendering budget.
+const SLOTS: usize = (108 + grenades::PRESSURE_TICKS as usize).div_ceil(26);
+const CAPACITY: [usize; 2] = [SLOTS, 8];
 
 pub struct Practice {
     shots: [[Grenade; 2]; SLOTS],
@@ -39,10 +40,10 @@ impl Practice {
                 g.advance(&sim.world, kind);
             }
         }
-        for kind in 0..2 {
+        for (kind, capacity) in CAPACITY.into_iter().enumerate() {
             if p.utility_ticks[kind] > 0 {
                 self.shots[self.next[kind]][kind] = p.grenades[kind];
-                self.next[kind] = (self.next[kind] + 1) % SLOTS;
+                self.next[kind] = (self.next[kind] + 1) % capacity;
                 p.utility_ticks[kind] = 0;
             }
         }
@@ -91,16 +92,17 @@ mod tests {
             let mut solo = Practice::default();
             let fuse = [108, 90][kind];
             let input = Input::new(0.0, 0.0, bit, 0.0, 0.35);
-            for i in 0..SLOTS + 2 {
+            let capacity = CAPACITY[kind];
+            for i in 0..capacity + 2 {
                 solo.step(&mut sim, input);
-                assert_eq!(solo.shots[i % SLOTS][kind].phase, -fuse);
+                assert_eq!(solo.shots[i % capacity][kind].phase, -fuse);
                 if i > 0 {
-                    assert_eq!(solo.shots[(i - 1) % SLOTS][kind].phase, -fuse + 30);
+                    assert_eq!(solo.shots[(i - 1) % capacity][kind].phase, -fuse + 30);
                 }
                 let info = solo.info(&sim);
                 let base = view::HEADER + view::STRIDE;
                 assert_eq!(info[base], (BTN_SMOKE | BTN_FRAG) as f32);
-                assert_eq!(info[base + (i % SLOTS) * 9 + 1 + kind * 4], -fuse as f32);
+                assert_eq!(info[base + (i % capacity) * 9 + 1 + kind * 4], -fuse as f32);
                 for _ in 1..30 {
                     solo.step(&mut sim, Input::default());
                 }
