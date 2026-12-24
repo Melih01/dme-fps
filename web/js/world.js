@@ -873,7 +873,8 @@ export class World {
     }
     // At low quality only the longest-range lights are on.
     const lights = [...level.lights].sort((a, b) => b.range - a.range).slice(0, this.quality === 0 ? 2 : level.lights.length);
-    this.smokeLights = lights;
+    // Static light scattering is baked, independent of the dynamic light budget.
+    this.smokeLights = level.lights;
     for (const l of lights) {
       const light = new THREE.PointLight(srgb(l.color[0], l.color[1], l.color[2]), l.energy * 2.6, l.range, 1.7);
       light.position.set(l.p[0], l.p[1], l.p[2]);

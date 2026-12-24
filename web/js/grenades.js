@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { TRACER_LENGTH, TRACER_SPEED } from './effects.js';
 import { HEADER, STRIDE, TICK_HZ } from './core.js';
-import { GRID, EXTENT, smokeField, sunVisibility } from './smoke-field.js';
+import { GRID, EXTENT, lampField, smokeField, sunVisibility } from './smoke-field.js';
 
 const V = THREE.Vector3;
 const bits = [64, 128];
@@ -69,7 +69,7 @@ function slices(layers, segments = 1) {
   return geometry;
 }
 
-function volume(mobile, shadows) {
+function volume(mobile, shadows, lamps) {
   const fill = new THREE.Data3DTexture(new Uint8Array(4 * GRID ** 3), GRID, GRID, GRID);
   fill.minFilter = fill.magFilter = THREE.LinearFilter;
   fill.unpackAlignment = 1;
@@ -79,6 +79,7 @@ function volume(mobile, shadows) {
     transparent: true, depthWrite: false,
     uniforms: {
       noiseMap: { value: noiseVolume() }, age: { value: 0 },
+      lampMap: { value: lamps.map }, lampOrigin: { value: lamps.origin }, lampScale: { value: lamps.scale },
       fillMap: { value: fill }, sunDir: { value: new V() },
       waveTimes: { value: new THREE.Vector4() },
       glow: { value: new THREE.Vector4(0,0,0,0) },
@@ -100,10 +101,12 @@ function volume(mobile, shadows) {
       varying float forwardScatter;
       varying vec2 innerLight;
       varying float sunlight;
+      varying vec3 lampLight;
       uniform float age, band;
       uniform vec4 join, plumes[4], plumeOpacity;
       precision highp sampler3D;
-      uniform sampler3D fillMap;
+      uniform sampler3D fillMap, lampMap;
+      uniform vec3 lampOrigin, lampScale;
       uniform vec4 waves[2], waveTimes, glow;
       uniform vec3 sunDir;
       // Trace only during flashes, once per mesh vertex. Ignore a small
@@ -195,6 +198,9 @@ function volume(mobile, shadows) {
             opacity = opacity.yzwx;
           }
         }
+        vec3 lampUV = (local+modelMatrix[3].xyz-lampOrigin)*lampScale;
+        vec3 irradiance = texture(lampMap,lampUV).rgb;
+        lampLight = irradiance*irradiance;
         vec3 ray = local-eye;
         float mu = max(0.,dot(ray,sunDir)/max(.001,length(ray)));
         forwardScatter = mu*mu*mu*mu;
@@ -237,6 +243,7 @@ function volume(mobile, shadows) {
       varying float forwardScatter;
       varying vec2 innerLight;
       varying float sunlight;
+      varying vec3 lampLight;
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
@@ -433,6 +440,10 @@ function volume(mobile, shadows) {
         vec3 scattered = vec3(.017,.028,.049)*(.53+.47*field.b)
                        + vec3(.064,.035,.013)*field.a;
         color += diffusion*((scattered-color)*innerLight.x+vec3(.132,.084,.043)*innerLight.y);
+        // Keep the baked illumination fixed to the yard while moving
+        // folds absorb more light along their dense inner edges.
+        float extinction = smoothstep(.48,.90,.68*cloud+.32*a1.a);
+        color += lampLight*(.82-.53*extinction)*(.68+.32*clamp(edge+.45,0.,1.));
         color += flash * vec3(1.,.38,.09);
         gl_FragColor = vec4(color,1.-exp(-density * coverage * 23.0 / LAYERS));
         #include <colorspace_fragment>
@@ -808,6 +819,13 @@ export class Grenades {
   }
 
   warmUp(camera) {
+    const {data,nx,ny,nz,cell,ox,oy,oz} = lampField(this.world.smokeObstacles,this.world.smokeLights);
+    const map = new THREE.Data3DTexture(data,nx,ny,nz);
+    map.minFilter = map.magFilter = THREE.LinearFilter;
+    map.unpackAlignment = 1;
+    map.needsUpdate = true;
+    this.lamps = {map, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
+                  scale:new V(1/(nx*cell),1/(ny*cell),1/(nz*cell))};
     this.sunlight = sunVisibility(this.world.smokeObstacles,this.world.sunDirection);
     for (const kind of [0,1]) {
       const item = this.items[kind] = this.create(kind);
@@ -828,7 +846,7 @@ export class Grenades {
           sample.fromArray(this.world.smokeLights[0].p);
           sample.y=1.36;
         }
-        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data,this.world.smokeLights);
+        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data);
         u.fillMap.value.needsUpdate = true;
       }
     }
@@ -836,7 +854,7 @@ export class Grenades {
 
   create(kind) {
     const body = projectile(kind);
-    const effect = kind ? volume(!!this.touch,this.world.smokeShadows) : fireball(!!this.touch);
+    const effect = kind ? volume(!!this.touch,this.world.smokeShadows,this.lamps) : fireball(!!this.touch);
     this.scene.add(body, effect);
     return { body, effect, phase: 0 };
   }
@@ -945,7 +963,7 @@ export class Grenades {
         item.origin = center.clone();
         u.seed.value.copy(center).multiplyScalar(.057);
         u.sunDir.value.copy(this.world.sunDirection).negate();
-        smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data, this.world.smokeLights);
+        smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data);
         u.fillMap.value.needsUpdate = true;
       }
       u.age.value = age;

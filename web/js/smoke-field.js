@@ -1,5 +1,5 @@
 // Local smoke grid. Only built on ignition, never per frame. R holds the
-// distance travelled around cover, G sunlight, B sky access and A indirect sunlight and lamps.
+// distance travelled around cover, G sunlight, B sky access and A indirect sunlight.
 const N = 33, H = 16, ROW = N * N, COUNT = ROW * N;
 const CELL = .32;
 export const GRID = N;
@@ -170,22 +170,14 @@ function indirectSun(data) {
   }
   for (let i=0;i<COUNT;i++) {
     const at=i*4;
-    if (!data[at+1] && data[at+2]>1) data[at+3]=Math.min(255,data[at+3]+Math.max(0,warmth[i]-5)*2);
+    if (!data[at+1] && data[at+2]>1) data[at+3]=Math.min(255,Math.max(0,warmth[i]-5)*2);
   }
 }
 
-export function smokeField(center, obstacles, sunlight, data, lights=[]) {
-  solid.fill(0);
-
-  // Unreachable cells have no light. Linear filtering must not create
-  // glowing borders on the floor or on the silhouette of a crate.
-  data.fill(0);
-  for (let i=0;i<COUNT;i++) data[4*i]=255;
-  const nearby=lights.filter(({p}) => (p[0]-center.x)**2+(p[2]-center.z)**2<100);
-  const lampCache=new Int16Array(17**3).fill(-1);
-  const ox = center.x - H*CELL, oy = center.y - H*CELL, oz = center.z - H*CELL;
-  const low = n => Math.max(0, Math.floor(n / CELL));
-  const high = n => Math.min(N-1, Math.ceil(n / CELL));
+// Use the same oriented cover for diffusion and lamp visibility.
+function rasterize(mask, obstacles, cell, ox, oy, oz, nx, ny, nz) {
+  const low = n => Math.max(0, Math.floor(n / cell));
+  const high = (n,size) => Math.min(size-1, Math.ceil(n / cell));
   for (const {p, h, q} of obstacles) {
     const [a,b,c,w] = q;
     const xx = 1-2*(b*b+c*c), xy = 2*(a*b-c*w), xz = 2*(a*c+b*w);
@@ -193,26 +185,79 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     const zx = 2*(a*c-b*w), zy = 2*(b*c+a*w), zz = 1-2*(a*a+b*b);
     // Even a thin plate midway between sample points must block a
     // six-connected crossing. Do not dilate thick cover by a full cell.
-    const u=Math.max(h[0]+.05,CELL*.501);
-    const v=Math.max(h[1]+.05,CELL*.501);
-    const t=Math.max(h[2]+.05,CELL*.501);
+    const u=Math.max(h[0]+.05,cell*.501);
+    const v=Math.max(h[1]+.05,cell*.501);
+    const t=Math.max(h[2]+.05,cell*.501);
     const rx = Math.abs(xx)*u + Math.abs(xy)*v + Math.abs(xz)*t;
     const ry = Math.abs(yx)*u + Math.abs(yy)*v + Math.abs(yz)*t;
     const rz = Math.abs(zx)*u + Math.abs(zy)*v + Math.abs(zz)*t;
     const x0 = p[0]-ox, y0 = p[1]-oy, z0 = p[2]-oz;
-    const xmin = low(x0-rx), xmax = high(x0+rx);
-    const ymin = low(y0-ry), ymax = high(y0+ry);
-    const zmin = low(z0-rz), zmax = high(z0+rz);
+    const xmin = low(x0-rx), xmax = high(x0+rx,nx);
+    const ymin = low(y0-ry), ymax = high(y0+ry,ny);
+    const zmin = low(z0-rz), zmax = high(z0+rz,nz);
     if (xmin>xmax || ymin>ymax || zmin>zmax) continue;
     for (let z=zmin;z<=zmax;z++) for (let y=ymin;y<=ymax;y++) {
-      const dy = y*CELL-y0, dz = z*CELL-z0;
+      const dy = y*cell-y0, dz = z*cell-z0;
       for (let x=xmin;x<=xmax;x++) {
-        const dx = x*CELL-x0;
+        const dx = x*cell-x0;
         if (Math.abs(xx*dx+yx*dy+zx*dz)<=u && Math.abs(xy*dx+yy*dy+zy*dz)<=v &&
-            Math.abs(xz*dx+yz*dy+zz*dz)<=t) solid[x+y*N+z*ROW] = 1;
+            Math.abs(xz*dx+yz*dy+zz*dz)<=t) mask[x+nx*(y+z*ny)] = 1;
       }
     }
   }
+}
+
+function clearPath(mask,nx,ny,x,y,z,dx,dy,dz,steps) {
+  for (let k=1;k<steps;k++) {
+    const f=k/steps;
+    const a=Math.round(x+f*dx), b=Math.round(y+f*dy), c=Math.round(z+f*dz);
+    if (mask[a+nx*(b+ny*c)]) return false;
+  }
+  return true;
+}
+
+// Baked once at level load. Half-metre cells span the yard, including
+// the space above the roofs. RGB stores additive irradiance in linear
+// light with a square-root encoding for dim falloff.
+export function lampField(obstacles, lights) {
+  const cell=.5, nx=112, ny=20, nz=112;
+  const ox=-27.75, oy=.25, oz=-27.75;
+  const mask=new Uint8Array(nx*ny*nz);
+  const data=new Uint8Array(mask.length*4);
+  rasterize(mask,obstacles,cell,ox,oy,oz,nx,ny,nz);
+  for (const {p,range,energy,color} of lights) {
+    const cx=(p[0]-ox)/cell, cy=(p[1]-oy)/cell, cz=(p[2]-oz)/cell;
+    const r=Math.min(7,range)/cell;
+    const tint=color.map(c=>c<=.04045 ? c/12.92 : ((c+.055)/1.055)**2.4);
+    for (let z=Math.max(0,Math.ceil(cz-r));z<=Math.min(nz-1,cz+r);z++)
+      for (let y=Math.max(0,Math.ceil(cy-r));y<=Math.min(ny-1,cy+r);y++)
+        for (let x=Math.max(0,Math.ceil(cx-r));x<=Math.min(nx-1,cx+r);x++) {
+          const i=x+nx*(y+ny*z);
+          if (mask[i]) continue;
+          const dx=cx-x, dy=cy-y, dz=cz-z;
+          const d2=dx*dx+dy*dy+dz*dz;
+          if (d2>=r*r) continue;
+          const steps=Math.ceil(Math.sqrt(d2)*1.5);
+          if (!clearPath(mask,nx,ny,x,y,z,dx,dy,dz,steps)) continue;
+          const light=energy*(1-d2/(r*r))**2/(1+d2*cell*cell);
+          for (let channel=0;channel<3;channel++) {
+            const j=4*i+channel;
+            data[j]=Math.min(255,Math.round(Math.sqrt(data[j]**2+light*tint[channel]*255*255/4)));
+          }
+        }
+  }
+  return {data,nx,ny,nz,cell,ox,oy,oz};
+}
+
+export function smokeField(center, obstacles, sunlight, data) {
+  solid.fill(0);
+
+  // Unreachable cells have no light. Linear filtering must not create
+  // glowing borders on the floor or on the silhouette of a crate.
+  data.fill(0);
+  for (let i=0;i<COUNT;i++) data[4*i]=255;
+  const ox = center.x - H*CELL, oy = center.y - H*CELL, oz = center.z - H*CELL;
+  rasterize(solid,obstacles,CELL,ox,oy,oz,N,N,N);
   // Find air nearest the canister, including when the shell rests against a wall.
   let source = -1, nearest = Infinity;
   for (let z=-1;z<=1;z++) for (let y=-1;y<=2;y++) for (let x=-1;x<=1;x++) {
@@ -238,28 +283,6 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     const wx=ox+x*CELL, wy=oy+y*CELL, wz=oz+z*CELL;
     data[offset+1]=sunlight(wx,wy,wz);
     data[offset+2]=skylight[i];
-    // Lamp falloff is low frequency. Reuse visibility for a 2x2x2 block
-    // until the next ignition; keep sun and skylight at full resolution.
-    const key=(x>>1)+17*(y>>1)+289*(z>>1);
-    if (lampCache[key]===-1) {
-      let lamp=0;
-      for (const {p,energy,range} of nearby) {
-        const d2=(p[0]-wx)**2+(p[1]-wy)**2+(p[2]-wz)**2;
-        if (d2>=range*range || d2>49) continue;
-        // Stop light from a lamp above the deck reaching the floor below.
-        const count=Math.ceil(Math.sqrt(d2)/CELL);
-        let visible=true;
-        for (let k=1;k<count;k++) {
-          const t=k/(count*CELL);
-          const ix=x+Math.round((p[0]-wx)*t), iy=y+Math.round((p[1]-wy)*t), iz=z+Math.round((p[2]-wz)*t);
-          if (ix<0 || ix>=N || iy<0 || iy>=N || iz<0 || iz>=N) break;
-          if (solid[ix+iy*N+iz*ROW]) { visible=false; break; }
-        }
-        if (visible) lamp+=energy*(1-d2/(range*range))**2/(1+d2);
-      }
-      lampCache[key]=Math.min(255,255*lamp);
-    }
-    data[offset+3]=lampCache[key];
   }
   indirectSun(data);
 }

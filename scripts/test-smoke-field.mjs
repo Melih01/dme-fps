@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GRID, smokeField, sunVisibility } from '../web/js/smoke-field.js';
+import { GRID, lampField, smokeField, sunVisibility } from '../web/js/smoke-field.js';
 
 const data = new Uint8Array(4*GRID**3);
 const at = (x,y,z) => 4*(x+16 + (y+12)*GRID + (z+16)*GRID**2);
@@ -37,12 +37,30 @@ assert.equal(data[at(0,2,7)],direct);
 // Camera-facing slices must not glow at solid boundaries.
 assert.equal(data[at(0,-1,0)+3],0);
 const roof = box([0,1.36,0],[2,.16,2]);
-const lamp = {p:[0,3,0],range:8,energy:2};
+const warm = {p:[0,3,0],range:8,energy:2,color:[1,.72,.42]};
+const cool = {...warm,color:[.45,.85,1]};
+function sampleLamps(obstacles,lights,point=[0,.75,0]) {
+  const {data,nx,ny,cell,ox,oy,oz}=lampField(obstacles,lights);
+  const [x,y,z]=point.map((p,i)=>Math.round((p-[ox,oy,oz][i])/cell));
+  const index=4*(x+nx*(y+ny*z));
+  return Array.from(data.slice(index,index+3));
+}
+const amber=sampleLamps([],[warm]), blue=sampleLamps([],[cool]);
+assert.ok(amber[0]>amber[1] && amber[1]>amber[2] && amber[2]>0);
+assert.ok(blue[2]>blue[1] && blue[1]>blue[0] && blue[0]>0);
+const both=sampleLamps([],[warm,cool]);
+assert.ok(both[2]>blue[2] && both[0]>amber[0]);
+assert.deepEqual(sampleLamps([roof],[warm]),[0,0,0]);
+assert.deepEqual(sampleLamps([],[warm],[9,.75,0]),[0,0,0]);
+// Even a blocker outside the old smoke-centred grid intercepts light.
+const farLamp={...cool,p:[6.5,1.25,0]};
+assert.ok(sampleLamps([],[farLamp],[0,1.25,0])[2]>0);
+assert.deepEqual(sampleLamps([box([5.7,1,0],[.12,1,1])],[farLamp],[0,1.25,0]),[0,0,0]);
 const center = {x:0,y:1.36,z:0};
-smokeField(center,[],sunVisibility([],sun),data,[lamp]);
-assert.ok(data[at(0,0,0)+3]>0);
+smokeField(center,[],sunVisibility([],sun),data);
+assert.equal(data[at(0,0,0)+3],0);
 assert.equal(data[at(0,0,0)+2],255);
-smokeField(center,[roof],sunVisibility([roof],sun),data,[lamp]);
+smokeField(center,[roof],sunVisibility([roof],sun),data);
 assert.equal(data[at(0,0,0)+3],0);
 assert.ok(data[at(0,0,0)+2]<255);
 // Below the same slab, the sides see more sky than the middle.
