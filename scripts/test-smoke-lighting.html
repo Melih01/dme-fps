@@ -69,6 +69,40 @@ function check(mobile, wall) {
   // Trigger just the pressure/lighting response. Keep plume age and camera
   // fixed so the comparison cannot pass from fireball pixels or changing noise.
   if (!wall) {
+    // Look down a tracer path against black. The dim core should expose
+    // a narrow sightline without wiping out the surrounding smoke.
+    const patch=()=>ctx.getImageData(294,154,52,52).data;
+    const before=patch();
+    grenades.cut(camera.position,new THREE.Vector3(0,1.4,-6));
+    render(0,0,2);
+    const lit=patch();
+    render(0,0,3);
+    const tunnel=patch();
+    render(0,0,38);
+    const restored=patch();
+    let dark=0, bright=0, residual=0;
+    for (let i=0;i<before.length;i+=4) {
+      if (before[i]-tunnel[i]>24) dark++;
+      if (lit[i]-before[i]>8) bright++;
+      residual=Math.max(residual,Math.abs(restored[i]-before[i]));
+    }
+    // A through-hole plus partially transparent rim should occupy
+    // less than a third of this 52 px square at 9 m.
+    if (dark<60 || dark>52*52/3 || bright<5 || bright>540 || residual>1) {
+      throw Error(JSON.stringify({mobile,dark,bright,residual}));
+    }
+    // The 7 m tracer starts well outside this cloud. Its head travels
+    // another 4.33 m per tick, reaching the far face within five ticks.
+    grenades.cut(new THREE.Vector3(0,1.4,20),new THREE.Vector3(0,1.4,-6));
+    render(0,0,1);
+    const early=patch();
+    render(0,0,4);
+    const through=patch();
+    const mid=4*(26*52+26);
+    if (Math.abs(early[mid]-before[mid])>1 || through[mid]>before[mid]*.2) {
+      throw Error(JSON.stringify({mobile,before:before[mid],early:early[mid],through:through[mid]}));
+    }
+    render(0,0,42);
     const origin=new THREE.Vector3(0,.08,0);
     grenades.cut(origin,origin,true);
     const flash=render(0,0,2)[2];

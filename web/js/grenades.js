@@ -278,7 +278,7 @@ function volume(mobile, shadows, lamps, flashCount) {
       uniform vec4 cuts[4], waves[2], waveTimes;
       uniform vec3 seed, heads[4];
       uniform vec4 tracks[4];
-      const float speed = ${TRACER_SPEED.toFixed(1)};
+      const float tracerSpeed = ${TRACER_SPEED.toFixed(1)};
       const float lead = ${TRACER_LENGTH.toFixed(1)};
       const float lifetime = ${WAKE_LIFE.toFixed(3)};
 
@@ -377,8 +377,8 @@ function volume(mobile, shadows, lamps, flashCount) {
         vec2 plane = parcel.xz;
         float radius = max(.1,length(plane));
         vec2 ringUV = vec2(radius-1.82,parcel.y-.58);
-        float speed = current.w*(.48+.52*shelter)/(1.+.23*dot(ringUV,ringUV));
-        vec3 velocity = vec3(plane*(ringUV.y/radius),-ringUV.x)*speed;
+        float flowSpeed = current.w*(.48+.52*shelter)/(1.+.23*dot(ringUV,ringUV));
+        vec3 velocity = vec3(plane*(ringUV.y/radius),-ringUV.x)*flowSpeed;
         // Opposite circulation around two moving updrafts. The tangential
         // components cancel far from the heads and shear at their seam.
         vec2 left = plane-4.76*heads[0].xz;
@@ -408,19 +408,19 @@ function volume(mobile, shadows, lamps, flashCount) {
           float along = clamp(dot(a,dir),0.,tracks[i].w);
           vec3 offset = a-dir*along;
           if (dot(offset,offset)>1.44) continue;
-          float elapsed = cuts[i].w-max(0.,along-lead)/speed;
+          float elapsed = cuts[i].w-max(0.,along-lead)/tracerSpeed;
           if (elapsed<=0. || elapsed>=lifetime) continue;
           float closing = smoothstep(0.,lifetime,elapsed);
-          float radius = .56*(1.-closing);
-          vec3 wakeDrift = eddy*(.22+.36*closing) + vec3(0.,.26*closing,0.);
+          float radius = .282*(1.-closing);
+          vec3 wakeDrift = eddy*(.120+.27*closing) + vec3(0.,.175*closing,0.);
           vec3 delta = offset-wakeDrift;
           float dist = length(delta);
           // Vary the rim along the wake without moving the impact point.
           float fold = dot(delta,eddy.yzx)/max(.05,dist);
-          float depth = dist-radius*(.76+1.15*(a0.a-.67)+.53*fold);
-          float remaining = smoothstep(0.,.12,radius);
-          channel = min(channel,mix(1.,smoothstep(-.12,.12,depth),remaining));
-          float lip = (1.-smoothstep(.02,.29,abs(depth-.06)))*remaining;
+          float depth = dist-radius*(.90+.81*(a0.a-.67)+.46*fold);
+          float remaining = smoothstep(0.,.084,radius);
+          channel = min(channel,mix(1.,smoothstep(-.044,.044,depth),remaining));
+          float lip = (1.-smoothstep(.01,.173,abs(depth-.026)))*remaining;
           if (lip>curl) {
             // Return flow curls around the axis, lifting the trailing wisps.
             vec3 tangent = cross(dir,delta);
@@ -428,7 +428,12 @@ function volume(mobile, shadows, lamps, flashCount) {
             curl = lip;
           }
           exposed = max(exposed,lip*max(0.,-dot(delta,sunDir))/max(dist,.04));
-          spark = max(spark,lip*(1.-smoothstep(.0,.042,elapsed)));
+          // The tracer lights the compressed rim, then leaves a brief
+          // warm scatter as the low-density channel closes behind it.
+          float trail = cuts[i].w*tracerSpeed-along;
+          float afterglow = smoothstep(-lead,-.5*lead,trail)*(1.-smoothstep(0.,lead,trail));
+          float glint = (1.-smoothstep(.0,.097,abs(depth)))*remaining;
+          spark = max(spark,glint*afterglow*smoothstep(.01,.23,fold+.47*(a0.a-.67)));
         }
         parcel -= entrained;
         float radial = max(.01,length(parcel.xz));
@@ -523,7 +528,7 @@ function volume(mobile, shadows, lamps, flashCount) {
           density *= smoothstep(.67,1.,d)*(1.+.36*ring);
         }
         density *= channel*(1.+.23*curl);
-        flash += .067*spark;
+        flash += .12*spark;
         density *= smoothstep(-1.5,-1.20,local.y + (f-.67)*.11) * motion.w;
         // Estimate self-shadowing from the actual lobes along the sun ray.
         // A bump which protrudes beyond the next fold catches direct light.
