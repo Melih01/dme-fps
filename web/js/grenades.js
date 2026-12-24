@@ -92,7 +92,7 @@ function volume(mobile, shadows, lamps, flashCount) {
       waveTimes: { value: new THREE.Vector4() },
       flashes: { value: Array.from({length:flashCount}, () => new THREE.Vector4()) },
       plumes: { value: shadows.volumes }, plumeOpacity: { value: shadows.opacity },
-      outlet: { value: new Float32Array(4) },
+      outlet: { value: new Float32Array(4) }, passage: { value: new Float32Array(2) },
       band: { value: 0 }, join: { value: new THREE.Vector4(0,0,0,0) },
       heads: { value: Array.from({length:4}, () => new V()) },
       seed: { value: new V() }, drift: { value: new THREE.Vector4(0,0,0,0) },
@@ -279,6 +279,7 @@ function volume(mobile, shadows, lamps, flashCount) {
       uniform float age;
       uniform vec3 sunDir;
       uniform vec4 drift, outlet, motion, current;
+      uniform vec2 passage;
       uniform vec3 coarseOffset, fineOffset;
       uniform vec4 cuts[4], waves[2], waveTimes;
       uniform vec3 seed, heads[4];
@@ -486,16 +487,29 @@ function volume(mobile, shadows, lamps, flashCount) {
           vec2 offset = local.xz-outlet.xy;
           float along = dot(offset,dir);
           float across = dot(offset,vec2(-dir.y,dir.x));
-          float emerge = smoothstep(-.35,1.75,reach-length(outlet.xy));
+          float emerge = smoothstep(-.25,1.9,reach-passage.y);
           float spill = smoothstep(-.38,.45,along)*(1.-smoothstep(1.7,3.5,along))*emerge;
-          jet = spill*(1.-smoothstep(.52,2.28,abs(across)));
-          // The low central stream feeds the upper and side pockets.
-          filling = spill*(.15+.78*smoothstep(-.4,1.35,local.y)
+          float width = passage.x+.42*max(0.,along);
+          jet = spill*(1.-smoothstep(.68*width,width+.74,abs(across)));
+          // The narrow stream widens after the jambs. Ambient air stays in
+          // the corners until the curling front has travelled past them.
+          float lateral = max(0.,abs(across)-width+.32*eddy.x);
+          float crown = smoothstep(.4,1.85,local.y);
+          float wake = smoothstep(-.32,.5,along)*(1.-smoothstep(2.6,4.3,abs(across)))
+                     *(1.-smoothstep(2.,3.6,along));
+          filling = wake*(.57*lateral+.32*crown)
+                  + spill*(.15+.78*smoothstep(-.4,1.35,local.y)
                            +.55*smoothstep(.45,1.85,abs(across)))*(1.-smoothstep(.25,.86,age));
-          vec2 rel = vec2(along-.24-.93*emerge,local.y+.35-.63*rise)+eddy.xy*.58;
-          float spin = (.49*emerge+.19*lift+.26*eddy.z)/(1.+dot(rel,rel));
+          // A second roll rises behind the leading puff. Keep the
+          // turnover tied to the travel time through the actual passage.
+          float overturn = smoothstep(.24,1.04,age-.055*passage.y)*emerge;
+          vec2 rel = vec2(along-.24-1.18*emerge+.33*overturn,
+                          local.y+.55-.81*emerge-.39*overturn)+eddy.xy*.58;
+          float spin = (.75*emerge+.21*lift+.26*eddy.z)/(1.+dot(rel,rel));
           vec2 turn = 2.*spin*(vec2(rel.y,-rel.x)-spin*rel)/(1.+spin*spin);
-          bent = parcel+vec3(dir.x*turn.x,turn.y,dir.y*turn.x);
+          float feed = turn.x-.74*emerge*(1.-smoothstep(-.6,1.,local.y));
+          turn.y -= .69*overturn*smoothstep(.18,1.42,along);
+          bent = parcel+vec3(dir.x*feed,turn.y,dir.y*feed);
         }
         vec3 uv = (flow-diverted)*.151 + eddy*.103 + fineOffset;
         // Carry the fine rolls around the same ring as their parent
@@ -527,6 +541,9 @@ function volume(mobile, shadows, lamps, flashCount) {
         float roll = .16 + .16*(1.-lift) + .09*growth.w;
         vec3 deformed = q + eddy*.19 + (a1.rgb-.5)*.175
                       + (flow-parcel)*vec3(.21,.30,.21)*roll;
+        // Draw the front out from the doorway and roll it back over the
+        // incoming gas. Both the shadow and the density use this surface.
+        deformed += jet*(bent-parcel)*vec3(.104,.155,.104);
         // Along the floor the low sheet feeds the rising curls. Suppress
         // isolated high-frequency puffs where the sheet thins out.
         float ground = 1.-smoothstep(-1.12,-.40,p.y);
@@ -1098,7 +1115,7 @@ export class Grenades {
         const path = this.pressurePath({start:sample});
         u.firstPath.value = path;
         this.pathPool.push(path);
-        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data, u.outlet.value);
+        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data, u.outlet.value, u.passage.value);
         u.fillMap.value.needsUpdate = true;
       }
     }
@@ -1174,7 +1191,7 @@ export class Grenades {
     u.center.value.copy(center);
     u.seed.value.copy(center).multiplyScalar(.057);
     u.sunDir.value.copy(this.world.sunDirection).negate();
-    smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data, u.outlet.value);
+    smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data, u.outlet.value, u.passage.value);
     u.fillMap.value.needsUpdate = true;
   }
 

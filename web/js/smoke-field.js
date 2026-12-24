@@ -349,7 +349,7 @@ export function pressureField(center, obstacles, data) {
 // Find the nearest reachable, lintelled gap in the waist-high slice.
 // Requiring open air on both faces excludes thin insets and blind pockets.
 // The port's doorways run along X or Z. Store the throat and outward axis.
-function outletAt(source, out) {
+function outletAt(source, out, passage, data) {
   const sx=source%N, sz=Math.floor(source/ROW);
   let nearest=5.1;
   for (const axis of [1,ROW]) {
@@ -368,6 +368,14 @@ function outletAt(source, out) {
           if (d && arrival[k]*CELL<nearest && !solid[k-2*axis] && !solid[k+2*axis]
               && !solid[k-2*N] && (solid[k+3*N] || solid[k+4*N] || solid[k+5*N])) {
             nearest=arrival[k]*CELL;
+            if (passage) {
+              // Reuse the front arrival at the lower opening. Even-width
+              // gaps straddle two cells, so either side can feed the jet.
+              const low=k-2*N;
+              const other=width%2 ? low : low+side;
+              passage[0]=width*CELL*.5;
+              passage[1]=Math.min(data[4*low],data[4*other])/32;
+            }
             out[0]=(x-H)*CELL;
             out[1]=(z-H)*CELL;
             out[2]=axis===1 ? Math.sign(d) : 0;
@@ -380,7 +388,8 @@ function outletAt(source, out) {
   }
 }
 
-export function smokeField(center, obstacles, sunlight, data, outlet) {
+export function smokeField(center, obstacles, sunlight, data, outlet, passage) {
+  if (passage) passage.fill(0);
   if (outlet) outlet.fill(0);
   solid.fill(0);
 
@@ -402,7 +411,6 @@ export function smokeField(center, obstacles, sunlight, data, outlet) {
   for (let i=0;i<COUNT;i++) if (solid[i]) data[4*i+2]=1;
   if (source<0) return;
   propagate(source);
-  if (outlet) outletAt(source,outlet);
   diffuseSky();
   const startX=source%N, startY=Math.floor(source/N)%N, startZ=Math.floor(source/ROW);
   for (let i=0;i<COUNT;i++) {
@@ -417,6 +425,7 @@ export function smokeField(center, obstacles, sunlight, data, outlet) {
     data[offset+1]=sunlight(wx,wy,wz,true);
     data[offset+2]=skylight[i];
   }
+  if (outlet) outletAt(source,outlet,passage,data);
   indirectSun(data);
 }
 
