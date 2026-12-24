@@ -316,8 +316,9 @@ const sunRay = new THREE.Vector3(0.39, 0.265, 1).normalize();
 // Project a soft, sun-aligned footprint onto the yard. The radius follows
 // the actual plume, including its collapse when a frag clears the smoke.
 function addSmokeShade(shader, shadows) {
-  shader.uniforms.uSmoke = { value: shadows };
-  shader.fragmentShader = 'uniform vec4 uSmoke[4];\n' + shader.fragmentShader.replace(
+  shader.uniforms.uSmoke = { value: shadows.volumes };
+  shader.uniforms.uSmokeOpacity = { value: shadows.opacity };
+  shader.fragmentShader = 'uniform vec4 uSmoke[4]; uniform vec4 uSmokeOpacity;\n' + shader.fragmentShader.replace(
     '#include <opaque_fragment>', `
       if (uSmoke[0].w>0.) {
         vec3 positionWS = cameraPosition - vViewPosition * mat3(viewMatrix);
@@ -331,7 +332,7 @@ function addSmokeShade(shader, shadows) {
           vec3 d = v-t*uDaylight;
           d.y *= 1.38;
           float shade = 1.-smoothstep(.18*s.w*s.w,1.24*s.w*s.w,dot(d,d));
-          obscured = max(obscured, shade*(1.-smoothstep(.55*s.w,1.6*s.w,t)));
+          obscured = max(obscured, uSmokeOpacity[i]*shade*(1.-smoothstep(.55*s.w,1.6*s.w,t)));
         }
         outgoingLight *= 1.-obscured*vec3(.48,.43,.36);
       }
@@ -678,7 +679,10 @@ export class World {
     this.materials = {};
     this.raycaster = new THREE.Raycaster();
     this.sunDirection = sunRay.clone().negate();
-    this.smokeShadows = Array.from({length:4},()=>new THREE.Vector4(0,0,0,0));
+    this.smokeShadows = {
+      volumes: Array.from({length:4},()=>new THREE.Vector4(0,0,0,0)),
+      opacity: new THREE.Vector4(0,0,0,0),
+    };
     this.anisotropy = Math.min(port ? 2 : quality === 0 ? 1 : 4, renderer.capabilities.getMaxAnisotropy());
     this._buildSky();
     this._buildLights();

@@ -82,7 +82,8 @@ function volume(mobile) {
       fillMap: { value: fill }, sunDir: { value: new V() },
       waveTimes: { value: new THREE.Vector4() },
       glow: { value: new THREE.Vector4(0,0,0,0) },
-      seed: { value: new V() },
+      heads: { value: Array.from({length:4}, () => new V()) },
+      seed: { value: new V() }, drift: { value: new THREE.Vector4(0,0,0,0) },
       waves: { value: [new THREE.Vector4(0,0,0,0),new THREE.Vector4(0,0,0,0)] },
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       tracks: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
@@ -185,8 +186,9 @@ function volume(mobile) {
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
+      uniform vec4 drift;
       uniform vec4 cuts[4], waves[2], waveTimes, glow;
-      uniform vec3 seed;
+      uniform vec3 seed, heads[4];
       uniform vec4 tracks[4];
       const float speed = ${TRACER_SPEED.toFixed(1)};
       const float lead = ${TRACER_LENGTH.toFixed(1)};
@@ -194,12 +196,12 @@ function volume(mobile) {
 
       // A low skirt feeds several rolling heads. Their relative heights
       // change as the impulse dies and the central column overtakes them.
-      float plume(vec3 q, float rise) {
+      float plume(vec3 q) {
         vec3 skirt = (q+vec3(0.,.28,0.))*vec3(1.03,1.73,1.07);
-        vec3 a = q-vec3(-.43,.02+.22*rise,.26);
-        vec3 b = q-vec3(.37,.29+.12*rise,-.09);
-        vec3 c = q-vec3(-.16,.22+.23*rise,-.36);
-        vec3 d = q-vec3(.18,.05+.19*rise,.45);
+        vec3 a = q-heads[0];
+        vec3 b = q-heads[1];
+        vec3 c = q-heads[2];
+        vec3 d = q-heads[3];
         float edge = min(dot(skirt,skirt),dot(q,q)+.247);
         edge = min(edge,min(dot(a,a)+.445,dot(b,b)+.455));
         edge = min(edge,min(dot(c,c)+.478,dot(d,d)+.465));
@@ -255,7 +257,12 @@ function volume(mobile) {
         // of a crate feed opposing streams into the sheltered region.
         float detour = max(0.,travel-length(local+vec3(0.,1.28,0.)));
         float transit = smoothstep(-.45,1.2,reach-travel);
-        vec3 parcel = p-push - deflection*(.22+.89*transit);
+        // Upper wisps peel off first in open air. Keep the arrival field
+        // fixed in world space so transport never carries gas through cover.
+        float fade = drift.w;
+        float shelter = 1.-.79*smoothstep(.04,.87,detour);
+        vec3 advection = drift.xyz*shelter*(.21+.79*smoothstep(-1.3,1.85,local.y));
+        vec3 parcel = p-push - deflection*(.22+.89*transit) - advection;
         vec3 axis = parcel.xzy * vec3(.075,.075,.06) + seed;
         vec4 a0 = texture(noiseMap,axis+vec3(.013,.007,-.054)*clock);
         vec3 eddy = a0.rgb-.5;
@@ -274,8 +281,8 @@ function volume(mobile) {
           if (elapsed<=0. || elapsed>=lifetime) continue;
           float closing = smoothstep(0.,lifetime,elapsed);
           float radius = .56*(1.-closing);
-          vec3 drift = eddy*(.22+.36*closing) + vec3(0.,.26*closing,0.);
-          vec3 delta = offset-drift;
+          vec3 wakeDrift = eddy*(.22+.36*closing) + vec3(0.,.26*closing,0.);
+          vec3 delta = offset-wakeDrift;
           float dist = length(delta);
           // Vary the rim along the wake without moving the impact point.
           float fold = dot(delta,eddy.yzx)/max(.05,dist);
@@ -307,16 +314,18 @@ function volume(mobile) {
         vec4 a1 = texture(noiseMap,uv);
         float f = texture(noiseMap,uv*4.24 + (a1.rgb-.5)*.145 - vec3(0.,.091,0.)*clock).a;
         float cloud = dot(vec3(a0.a,a1.a,f),vec3(.45,.34,.21));
-        float fade = smoothstep(11.,14.,age);
+        q -= advection*vec3(.21,.302,.21);
         float roll = .16 + .16*(1.-lift);
         vec3 deformed = q + eddy*.19 + (a1.rgb-.5)*.175
                       + (flow-parcel)*vec3(.21,.30,.21)*roll;
         // Along the floor the low sheet feeds the rising curls. Suppress
         // isolated high-frequency puffs where the sheet thins out.
         float ground = 1.-smoothstep(-1.16,-.57,local.y);
-        float edge = plume(deformed,rise) + (.68-cloud)*.94;
+        float edge = plume(deformed) + (.68-cloud)*.94;
         vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(1.03,1.68,1.04);
-        edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.77) + fade*(.91-.7*f);
+        // Clear the low sheet while cohesive lobes linger overhead.
+        float erosion = fade*(.34+(.68-cloud)*1.4 + .19*ground + (.68-a1.a)*.47);
+        edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.77) + erosion;
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
         density *= 1.-smoothstep(.89,1.02,r);
         // Momentum is lost at a turn. A second, slower front fills the
@@ -338,21 +347,21 @@ function volume(mobile) {
         }
         density *= channel*(1.+.23*curl);
         flash += .067*spark;
-        density *= smoothstep(-1.39,-1.04,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade);
+        density *= smoothstep(-1.39,-1.04,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade)*(1.-.63*fade);
         // Estimate self-shadowing from the actual lobes along the sun ray.
         // A bump which protrudes beyond the next fold catches direct light.
         float shade = texture(noiseMap,uv + sunDir*.068).a;
         vec3 lightStep = sunDir*vec3(.22,.31,.22);
-        float blocker = plume(deformed+lightStep,rise) + (.68-shade)*.57;
-        float transmission = smoothstep(.32,.88,blocker);
+        float blocker = plume(deformed+lightStep) + (.68-shade)*.57;
+        float transmission = smoothstep(.32,.88,blocker+.69*erosion);
         // Sunlight reaches the inner face exposed by the blast.
         transmission = mix(transmission,1.,min(exposed,1.));
         float folds = (a1.a-shade)*.38 + (f-.67)*.22 + (a0.a-.67)*.22;
         float sun = field.g * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
         // Broad overhead occlusion follows the moving heads, independently
         // of the directional sunlight that grazes their fine detail.
-        float roof = plume(deformed+vec3(0.,.37,0.),rise) + (.68-a0.a)*.52;
-        float ambient = smoothstep(.36,.85,roof)-.5;
+        float roof = plume(deformed+vec3(0.,.37,0.)) + (.68-a0.a)*.52;
+        float ambient = smoothstep(.36,.85,roof+.53*erosion)-.5;
         float sky = clamp(.35+.41*q.y+.13*r+folds*1.14
                         + (1.-field.g)*(ambient*.36-.048),0.,1.)*(.22+.78*field.b);
         // Multiple scattering in shade and reflected light off the yard.
@@ -644,7 +653,8 @@ export class Grenades {
   reset() {
     this.cancel();
     this.previousMask = 0;
-    for (const shadow of this.world.smokeShadows) shadow.w = 0;
+    this.world.smokeShadows.opacity.set(0,0,0,0);
+    for (const shadow of this.world.smokeShadows.volumes) shadow.w = 0;
     for (const item of this.items) if (item) {
       item.phase = 0;
       if (item.trail) item.trail.mesh.visible = false;
@@ -702,7 +712,8 @@ export class Grenades {
   }
 
   update(info, local, dt) {
-    const shadows = this.world.smokeShadows;
+    const {volumes:shadows,opacity} = this.world.smokeShadows;
+    opacity.set(0,0,0,0);
     for (const shadow of shadows) shadow.w = 0;
     let nShadows=0;
     const base = HEADER + info[0] * STRIDE;
@@ -792,6 +803,19 @@ export class Grenades {
         u.fillMap.value.needsUpdate = true;
       }
       u.age.value = age;
+      // Adjacent rolls exchange height as they turn. Compute the four
+      // centres once per cloud, shared by the density and both light probes.
+      const rise = THREE.MathUtils.smoothstep(age,.015,.56);
+      const strength = THREE.MathUtils.smoothstep(age,.36,1.5);
+      const phaseA = age*1.14 + center.x*.41;
+      const phaseB = age*1.57 + center.z*.27;
+      const ax = strength*Math.cos(phaseA), ay = strength*Math.sin(phaseA);
+      const bx = strength*Math.cos(phaseB), by = strength*Math.sin(phaseB);
+      const heads = u.heads.value;
+      heads[0].set(-.43-.073*ax,.02+.22*rise+.092*ay,.26+.046*by);
+      heads[1].set(.37+.06*bx,.29+.12*rise+.073*by,-.09+.052*ay);
+      heads[2].set(-.16+.06*ax,.22+.23*rise-.068*ay,-.36-.058*bx);
+      heads[3].set(.18-.053*by,.05+.19*rise-.078*by,.45+.068*ax);
       // Scatter the strongest nearby muzzle/impact light in the smoke.
       // Explosions have a separate pulse timed to the pressure wave.
       const glow = u.glow.value;
@@ -838,11 +862,21 @@ export class Grenades {
         }
         (firstWave ? front : second).set(h.start.x-center.x,h.start.y-center.y,h.start.z-center.z,radius);
       }
+      // The shadow shares the plume's drift. Its optical depth falls
+      // independently of projected area, including during pressure waves.
+      const fade = THREE.MathUtils.smoothstep(age,11,14);
+      const wind = .34*THREE.MathUtils.smoothstep(age,.45,10.5)+.94*fade;
+      const drift = u.drift.value.set(wind,.85*fade,-.42*wind,fade);
       if (nShadows<shadows.length) {
-        const size = (1-Math.exp(-5.9*age))*(1-THREE.MathUtils.smoothstep(age,11,14));
+        const size = 1-Math.exp(-5.9*age);
         const remaining = THREE.MathUtils.smoothstep(floorEdge,-4.5,-.5);
-        const radius = 3.9*size*remaining;
-        if (radius>.08) shadows[nShadows++].set(center.x,body.position.y+1.28*size,center.z,radius);
+        const radius = 3.9*size*(1-.32*fade)*Math.sqrt(remaining);
+        const opacityAtAge = (1-fade)*remaining*THREE.MathUtils.smoothstep(age,0,.14);
+        if (radius>.08 && opacityAtAge>.001) {
+          opacity.setComponent(nShadows,opacityAtAge);
+          shadows[nShadows++].set(center.x+.54*drift.x,body.position.y+1.28*size+.54*drift.y,
+                                  center.z+.54*drift.z,radius);
+        }
       }
       let count = 0;
       for (const h of this.holes) {
