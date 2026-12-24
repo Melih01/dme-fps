@@ -415,12 +415,15 @@ function volume(mobile, shadows, lamps, flashCount) {
         velocity.z *= smoothstep(-1.32,-.52,local.y);
         vec3 shift = velocity*vec3(.075,.075,.06);
         vec3 base = axis+coarseOffset;
+        // At startup the two backtraces coincide. Fade in contrast
+        // compensation with their separation to avoid a one-frame pop.
+        float contrast = current.z*(1.-current.z)*smoothstep(0.,.0019,dot(shift,shift));
         vec4 a0 = texture(noiseMap,base-shift*current.x);
         if (current.w>0.) {
           vec4 other = texture(noiseMap,base-shift*current.y);
           a0 = mix(a0,other,current.z);
           // Restore contrast when decorrelated parcels meet halfway.
-          a0 += (a0-vec4(.5,.5,.5,.68))*(.95*current.z*(1.-current.z));
+          a0 += (a0-vec4(.5,.5,.5,.68))*(.95*contrast);
         }
         vec3 eddy = a0.rgb-.5;
         // Follow the tracer head along a finite segment. Use the largest
@@ -495,8 +498,18 @@ function volume(mobile, shadows, lamps, flashCount) {
           bent = parcel+vec3(dir.x*turn.x,turn.y,dir.y*turn.x);
         }
         vec3 uv = (flow-diverted)*.151 + eddy*.103 + fineOffset;
+        // Carry the fine rolls around the same ring as their parent
+        // billows. Blend samples, not UVs, across the two flow cycles.
+        vec3 detailUV = uv*4.24 - vec3(0.,.091,0.)*clock;
+        vec3 fineShift = velocity.xzy*.047;
+        vec3 alternate = uv-fineShift*current.y;
+        uv -= fineShift*current.x;
         vec4 a1 = texture(noiseMap,uv);
-        float f = texture(noiseMap,uv*4.24 + (a1.rgb-.5)*.145 - vec3(0.,.091,0.)*clock).a;
+        if (current.w>0.) {
+          a1 = mix(a1,texture(noiseMap,alternate),current.z);
+          a1 += (a1-vec4(.5,.5,.5,.68))*(1.03*contrast);
+        }
+        float f = texture(noiseMap,detailUV + (a1.rgb-.5)*.145).a;
         // Blend densities, not coordinates of two opposing rotations.
         // Otherwise the Jacobian collapses along the seam into streaks.
         float jetShade = .68;
@@ -576,6 +589,10 @@ function volume(mobile, shadows, lamps, flashCount) {
         // Estimate self-shadowing from the actual lobes along the sun ray.
         // A bump which protrudes beyond the next fold catches direct light.
         float shade = texture(noiseMap,uv + sunDir*.068).a;
+        if (current.w>0.) {
+          shade = mix(shade,texture(noiseMap,alternate+sunDir*.068).a,current.z);
+          shade += (shade-.68)*(1.03*contrast);
+        }
         shade = mix(shade,.4*.68+.6*jetShade,jet);
         vec3 lightStep = sunDir*vec3(.22,.31,.22);
         float blocker = plume(mix(deformed,q+.1*eddy,.55*low)+lightStep)
@@ -1413,19 +1430,22 @@ export class Grenades {
       const pulse = 1-Math.exp(-5.3*age);
       // Offset the two backtraces by half a cycle. A trace is only
       // restarted while its weight is zero, bounding texture stretch.
-      const flowAge = Math.max(0,age-.75);
+      const flowAge = age-.75;
       const frequency = .36;
       const turns = flowAge*frequency + .23*center.x + .37*center.z;
       const cycle = turns-Math.floor(turns);
       const alt = cycle<.5 ? cycle+.5 : cycle-.5;
       const blend = ramp(Math.abs(2*cycle-1),0,1);
-      const circulation = ramp(age,.75,1.8)*(1-.7*fade);
+      const circulation = ramp(age,.48,1.55)*(1-.7*fade);
       u.current.value.set((cycle-.5)/frequency,(alt-.5)/frequency,blend,1.31*circulation);
       const clock = .72*pulse + .21*age + .401*Math.max(0,age-.84) - .14*Math.max(0,age-1.28);
       // Let the carrier keep moving while the ring loses energy at expiry.
       const carry = Math.max(0,clock-1.28);
-      u.coarseOffset.value.set(.016*clock+.005*carry,.009*clock+.006*carry,-.066*clock+.030*carry);
-      u.fineOffset.value.set(.014*clock+.021*carry,-.093*clock+.019*carry,.006*clock+.007*carry);
+      // The initial lift slows as gas rolls back down the outer curtain.
+      // Once established, the circulation carries both scales of detail.
+      const updraft = .69*pulse+.31*clock;
+      u.coarseOffset.value.set(.016*clock+.005*carry,.009*clock+.006*carry,-.066*updraft);
+      u.fineOffset.value.set(.014*clock+.021*carry,-.093*updraft,.006*clock+.007*carry);
       u.motion.value.set(pulse,clock,1-Math.exp(-1.55*age),opacityAtAge*(1-.63*fade));
       const wind = .34*THREE.MathUtils.smoothstep(age,.45,10.5)+.94*fade;
       const drift = u.drift.value.set(wind,.85*fade,-.42*wind,fade);

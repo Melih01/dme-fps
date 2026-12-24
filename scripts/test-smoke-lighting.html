@@ -99,6 +99,25 @@ function check(mobile, wall, slit=null) {
     if (early>100 || full<10000 || rising<.38*full || rising>.7*full) {
       throw Error(JSON.stringify({mobile,early,rising,full}));
     }
+    // Compare adjacent frames where circulation starts and each
+    // half-cycle resets. A hidden trace must never flash into view.
+    function motionAt(tick) {
+      info[HEADER+STRIDE+5]=tick;
+      render(0,0);
+      return ctx.getImageData(220,145,200,60).data;
+    }
+    function change(a,b) {
+      let diff=0;
+      for (let i=0;i<a.length;i+=4) diff+=Math.abs(a[i]-b[i]);
+      return diff/12000;
+    }
+    for (const tick of [29,129,212]) {
+      const [a,b,c,d]=[tick-2,tick-1,tick,tick+1].map(motionAt);
+      const delta=change(b,c), adjacent=(change(a,b)+change(c,d))/2;
+      if (adjacent<.05 || delta>1.5*adjacent || delta<.5*adjacent) {
+        throw Error(JSON.stringify({mobile,tick,delta,adjacent}));
+      }
+    }
     info[HEADER+STRIDE+5]=2*TICK_HZ;
   }
   const base=render(0,0), left=render(7,0), right=render(0,7), both=render(7,7), off=render(0,0);
