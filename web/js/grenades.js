@@ -482,6 +482,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         // Follow the tracer head along a finite segment. Use the largest
         // displacement so that overlapping bursts never add light or rims.
         float channel = 1., curl = 0., spark = 0., shaft = 0.;
+        float nearestWake = 2.;
         vec3 entrained = vec3(0.);
         for(int i=0;i<MAX_WAKES;i++){
           if (cuts[i].w<=0.) break;
@@ -499,7 +500,23 @@ function volume(mobile, shadows, lamps, flashCount) {
           float dist = length(delta);
           // Vary the rim along the wake without moving the impact point.
           float fold = dot(delta,eddy.yzx)/max(.05,dist);
+          // Sample only the thin returning collar. Carry the same
+          // irregular edge along the shot while it curls back inward.
           float depth = dist-radius*(.90+.81*(a0.a-.67)+.46*fold);
+          if (abs(depth)<.36) {
+            vec3 normal = delta/max(.06,dist);
+            vec3 turn = cross(dir,normal);
+            vec3 collar = (normal+.86*closing*turn)*.098
+                        + seed+cuts[i].xyz*.062+eddy*.057+vec3(.014,-.057,.023)*elapsed;
+            float roll = textureLod(noiseMap,collar,0.).a-.68;
+            depth -= radius*clamp(1.02*roll,-.185,.205)
+                   *(1.-smoothstep(.19,.36,abs(depth)));
+          }
+          // Blend nearby pressure fronts where two passing wakes touch.
+          // Their shared rim expands until the older channel rolls shut.
+          float join = max(0.,1.-abs(nearestWake-depth)*3.6);
+          depth -= .083*join*join*(1.-closing);
+          nearestWake = min(nearestWake,depth);
           float remaining = smoothstep(0.,.084,radius);
           channel = min(channel,mix(1.,smoothstep(-.044,.044,depth),remaining));
           float lip = (1.-smoothstep(.01,.173,abs(depth-.026)))*remaining;

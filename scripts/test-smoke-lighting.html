@@ -219,6 +219,21 @@ function check(mobile, wall, slit=null, distant=false) {
     if (dark<60 || dark>52*52/3 || bright<5 || bright>540 || residual>1) {
       throw Error(JSON.stringify({mobile,dark,bright,residual}));
     }
+    // Fire three rounds six ticks apart down one line of sight. At
+    // equal age of the last round, compare with the single-shot patch.
+    for (let i=0;i<3;i++) {
+      shoot(camera.position.z);
+      render(0,0,i===2 ? 5 : 6);
+    }
+    const repeated=patch();
+    let widened=0;
+    for (let i=0;i<before.length;i+=4) if (before[i]-repeated[i]>24) widened++;
+    if (widened<dark*1.04 || widened>dark*1.35 || widened>52*52/3) {
+      throw Error(JSON.stringify({mobile,dark,widened}));
+    }
+    render(0,0,38);
+    const afterBurst=patch();
+    if (afterBurst.some((value,i)=>Math.abs(value-before[i])>1)) throw Error('burst did not clear');
     // The 7 m tracer starts well outside this cloud. Its head travels
     // another 4.33 m per tick, reaching the far face within five ticks.
     shoot(20);
