@@ -522,7 +522,14 @@ function volume(mobile, shadows, lamps, flashCount) {
         float erosion = fade*(.34+(.68-cloud)*1.4 + .19*ground + (.68-a1.a)*.47);
         edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.89) + erosion;
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
-        density *= 1.-smoothstep(.89,1.02,r+.14*crown*notch);
+        // During discharge, faster filaments reach the outer envelope
+        // while ambient air cuts between them. Keep the core continuous.
+        float rim = r+.14*crown*notch;
+        if (growth.w>0.) {
+          float seam = smoothstep(-.14,.16,.68-a0.a+.54*(.68-a1.a)+.32*eddy.z);
+          rim += growth.w*smoothstep(-.38,.16,q.y)*(.24*seam);
+        }
+        density *= 1.-smoothstep(.89,1.02,rim);
         // Momentum is lost at a turn. A second, slower front fills the
         // sheltered wake after the initial free-air pulse has passed.
         float lag = smoothstep(.07,1.15,detour);
@@ -1245,10 +1252,13 @@ export class Grenades {
       // A fast burst, then a slower outward roll. Share its timing with
       // the shadow and both shader stages, including close camera slices.
       const ramp = THREE.MathUtils.smoothstep;
-      const size = .78*(1-Math.exp(-6.8*age))+.22*(1-Math.exp(-2.3*age));
-      const rise = ramp(age,.075,.42);
-      const jets = 1-ramp(age,.06,.30);
-      const lift = rise*(1-ramp(age,.31,.76));
+      // The initial discharge accelerates as the rising core clears the
+      // floor. Keep the slow tail unchanged once the billows settle.
+      const impulse = age*(.85+.53*ramp(age,.045,.29));
+      const size = .78*(1-Math.exp(-6.8*impulse))+.22*(1-Math.exp(-2.3*age));
+      const rise = ramp(age,.035,.26);
+      const jets = 1-ramp(age,.035,.205);
+      const lift = rise*(1-ramp(age,.29,.76));
       u.growth.value.set(size,rise,jets,lift);
       // Density and both light probes follow the same four rising rolls.
       const strength = ramp(age,.36,1.5);
@@ -1276,10 +1286,20 @@ export class Grenades {
         const spin = (.46*Math.sin(center.x*1.7+center.z*.58)+.34)*(1-ramp(age,.08,.8));
         const c = Math.cos(spin), s = Math.sin(spin);
         for (const head of heads) head.set(head.x*c-head.z*s,head.y,head.z*c+head.x*s);
+        // Short, staggered outward surges carry the rising column over
+        // the skirt. The light probes and ground projection use these
+        // same centres, including when an obstacle hides part of a roll.
+        for (let j=0;j<4;j++) {
+          const t = age-.048*j;
+          const surge = ramp(t,.09,.27)*(1-ramp(t,.27,.64));
+          heads[j].x *= 1+.48*surge;
+          heads[j].z *= 1+.48*surge;
+          heads[j].y += .13*surge;
+        }
         heads[0].y += .24*lift;
         heads[1].x += .15*lift;
         heads[1].y -= .12*lift;
-        heads[2].y -= .24*(1-ramp(age,.19,.55));
+        heads[2].y -= .24*(1-ramp(age,.12,.36));
         heads[3].y += .21*ramp(age,.22,.51)*(1-ramp(age,.51,.8));
       }
       // Compact the transient lights for the vertex pass. Explosion light
