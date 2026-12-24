@@ -180,7 +180,7 @@ function check(mobile, wall, slit=null) {
     if (grenades.holes.length) throw Error('rejected shot left a wake');
     // Different local and remote muzzle poses must give the same smoke
     // lighting at the same tick. Delay one observation by three ticks.
-    glows[0].userData.muzzle=glows[5].userData.muzzle=true;
+    glows[0].userData.shot=glows[5].userData.shot=true;
     shoot(3.55);
     render(5,0,4);
     const localFrame=patch();
@@ -192,7 +192,34 @@ function check(mobile, wall, slit=null) {
         localFrame.some((pixel,i)=>Math.abs(pixel-remoteFrame[i])>1)) {
       throw Error(JSON.stringify({mobile,source}));
     }
-    glows[0].userData.muzzle=glows[5].userData.muzzle=false;
+    // The muzzle is outside this cloud. A local impact light may already
+    // exist when a remote observer still sees the tracer travelling.
+    render(0,0,42);
+    shoot(20);
+    info[HEADER+21]=2.8;
+    info[HEADER+22]=0;
+    render(3,0,2);
+    if (source.w!==0) throw Error('impact lit smoke before arrival');
+    render(0,0,1);
+    const impactFrame=patch();
+    if (Math.abs(source.z-2.95)>.001 || Math.abs(source.w-.273)>.001) {
+      throw Error('impact missed the tracer head');
+    }
+    grenades.holes.length=0;
+    render(0,3,0);
+    const delayed=patch();
+    if (impactFrame.some((pixel,i)=>Math.abs(pixel-delayed[i])>1)) throw Error('impact replay drift');
+    info[HEADER+22]=1;
+    render(0,3,0);
+    if (source.w!==0) throw Error('corrected body hit kept a wall flash');
+    const unlit=patch();
+    let affected=0;
+    for (let i=0;i<unlit.length;i+=4) if (impactFrame[i]-unlit[i]>8) affected++;
+    if (affected<100) throw Error('wall flash did not illuminate the smoke');
+    info[HEADER+22]=0;
+    render(0,3,4);
+    if (source.w!==0) throw Error('expired impact still lit smoke');
+    glows[0].userData.shot=glows[5].userData.shot=false;
     render(0,0,42);
     const frag=HEADER+STRIDE+1;
     info.set([2,0,.08,0],frag);

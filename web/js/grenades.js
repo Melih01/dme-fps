@@ -1156,7 +1156,7 @@ export class Grenades {
       if (elapsed>=life) continue;
       let h = this.holes.find(item=>item.slot===slot && item.shot===shot);
       if (!h) {
-        h = {slot,shot,start:new V(),direction:new V(),muzzle:new V()};
+        h = {slot,shot,start:new V(),direction:new V(),muzzle:new V(),impact:new V()};
         this.holes.push(h);
         changed = true;
       }
@@ -1167,6 +1167,9 @@ export class Grenades {
       h.length = length;
       h.direction.multiplyScalar(1/(length || 1));
       h.life = life;
+      h.hitWorld = info[at+22]===0;
+      h.impact.copy(h.start).addScaledVector(h.direction,Math.max(0,length-.15));
+      h.impactDelay = Math.max(0,length-TRACER_LENGTH)*TICK_HZ/TRACER_SPEED;
       // Keep the flash on the visible side of nearby cover.
       h.muzzle.copy(h.start).addScaledVector(h.direction,Math.min(.56,h.length*.7));
     }
@@ -1389,9 +1392,21 @@ export class Grenades {
         if (energy<=0 || p.distanceToSquared(center)>64) continue;
         flashes[active++].set(p.x-center.x,p.y-center.y,p.z-center.z,.091*energy);
       }
+      // The local particle pool can lag a tick or reuse a light slot.
+      // Scatter the impact only when the shared tracer head arrives.
+      for (const h of this.holes) {
+        if (active===flashes.length) break;
+        if (!h.hitWorld) continue;
+        const elapsed = info[1]-h.tick+1-h.impactDelay;
+        if (elapsed<=0 || elapsed>=4) continue;
+        const p = h.impact;
+        if (p.distanceToSquared(center)>64) continue;
+        const energy = Math.min(3,4-elapsed);
+        flashes[active++].set(p.x-center.x,p.y-center.y,p.z-center.z,.091*energy);
+      }
       for (const light of this.fx.glows) {
         if (active===flashes.length) break;
-        if (light.userData.muzzle || light.intensity<=0 || light.userData.fadeRate!==60) continue;
+        if (light.userData.shot || light.intensity<=0 || light.userData.fadeRate!==60) continue;
         const p = light.position;
         if (p.distanceToSquared(center)>64) continue;
         flashes[active++].set(p.x-center.x,p.y-center.y,p.z-center.z,.091*light.intensity);

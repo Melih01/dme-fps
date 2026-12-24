@@ -122,13 +122,14 @@ export class Effects {
   }
 
   /// Short-lived light flash (muzzle flash, impact).
-  flash(at, intensity, decay = 60, muzzle = false) {
+  flash(at, intensity, decay = 60, shot = false) {
     const light = this.glows[this.nextGlow];
     this.nextGlow = (this.nextGlow + 1) % this.glows.length;
     light.position.copy(at);
     light.intensity = intensity;
     light.userData.fadeRate = decay;
-    light.userData.muzzle = muzzle;
+    // Smoke reconstructs both ends of a shot from the shared ray.
+    light.userData.shot = shot;
   }
 
   tracer(from, to) {
@@ -174,7 +175,7 @@ export class Effects {
     decal.rotateZ(Math.random() * Math.PI * 2);
     decal.scale.setScalar(0.7 + Math.random() * 0.5);
     decal.visible = true;
-    this.flash(at.clone().addScaledVector(normal, 0.15), 3);
+    this.flash(at.clone().addScaledVector(normal, 0.15), 3, 60, true);
   }
 
   explode(at) {
