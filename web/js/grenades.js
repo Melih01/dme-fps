@@ -84,6 +84,7 @@ function volume(mobile, shadows, lamps) {
       waveTimes: { value: new THREE.Vector4() },
       glow: { value: new THREE.Vector4(0,0,0,0) },
       plumes: { value: shadows.volumes }, plumeOpacity: { value: shadows.opacity },
+      outlet: { value: new Float32Array(4) },
       band: { value: 0 }, join: { value: new THREE.Vector4(0,0,0,0) },
       heads: { value: Array.from({length:4}, () => new V()) },
       seed: { value: new V() }, drift: { value: new THREE.Vector4(0,0,0,0) },
@@ -127,14 +128,13 @@ function volume(mobile, shadows, lamps) {
         }
         return 1.;
       }
-      // One-sided derivatives at solids prevent a wall from dragging the
-      // field toward itself. Evaluate on the slice mesh rather than per pixel.
+      // Backtrace only toward cells the front reached earlier. Never
+      // differentiate across the unreachable sentinel inside solid cover.
       float slope(vec3 uv, vec3 stepUV, float here) {
         float hi = texture(fillMap,uv+stepUV).r;
         float lo = texture(fillMap,uv-stepUV).r;
-        if (hi>.93) return lo>.93 ? 0. : here-lo;
-        if (lo>.93) return hi-here;
-        return .5*(hi-lo);
+        const float stepTime = 32.*EXTENT*CELL_UV/255.;
+        return clamp(here-lo,0.,stepTime)-clamp(here-hi,0.,stepTime);
       }
       void main(){
         // The first pressure pulse expands quickly, then loses momentum.
@@ -229,7 +229,10 @@ function volume(mobile, shadows, lamps) {
           vec3 grad = vec3(slope(uv,stepUV.xyz,here),slope(uv,stepUV.yxz,here),
                            slope(uv,stepUV.yzx,here));
           vec3 bend = grad/max(.022,length(grad)) - radial/max(.18,length(radial));
-          deflection = bend*smoothstep(.05,.6,delay)*(1.-smoothstep(.74,.94,here));
+          // Limit shear so opposing streams cannot stretch a single fold
+          // across the entire doorway.
+          deflection = bend/(1.+dot(bend,bend))*smoothstep(.05,.6,delay)
+                     * (1.-smoothstep(.69,.85,here));
         }
         gl_Position = projectionMatrix * (modelViewMatrix[3] + vec4(mat3(viewMatrix)*local, 0.0));
       }`,
@@ -247,7 +250,7 @@ function volume(mobile, shadows, lamps) {
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
-      uniform vec4 drift;
+      uniform vec4 drift, outlet;
       uniform vec4 cuts[4], waves[2], waveTimes, glow;
       uniform vec3 seed, heads[4];
       uniform vec4 tracks[4];
@@ -323,7 +326,8 @@ function volume(mobile, shadows, lamps) {
         float fade = drift.w;
         float shelter = 1.-.79*smoothstep(.04,.87,detour);
         vec3 advection = drift.xyz*shelter*(.21+.79*smoothstep(-1.3,1.85,local.y));
-        vec3 parcel = p-push - deflection*(.22+.89*transit) - advection;
+        vec3 parcel = p-push-advection;
+        vec3 diverted = deflection*(.18+.83*transit);
         vec3 axis = parcel.xzy * vec3(.075,.075,.06) + seed;
         vec4 a0 = texture(noiseMap,axis+vec3(.013,.007,-.054)*clock);
         vec3 eddy = a0.rgb-.5;
@@ -371,28 +375,64 @@ function volume(mobile, shadows, lamps) {
         float t = (1.19*pulse + .23*min(clock,2.2) + eddy.z*1.24)/(1.+1.1*dot(v,v));
         vec2 twisted = 2.*t*(vec2(-v.y,v.x)-t*v)/(1.+t*t);
         vec3 flow = parcel + vec3(parcel.x/radial*twisted.x,twisted.y,parcel.z/radial*twisted.x);
-        vec3 uv = flow*.151 + eddy*.103 + vec3(.014,-.093,.006)*clock;
+        // Bend the transported texture after the roll. Warping before
+        // rotating would amplify small velocity gradients at door jambs.
+        // The floor jet rolls upwards just past the lintel. Backtrace
+        // this smaller roll in the frame of the opening, not the canister.
+        float jet = 0., filling = 0.;
+        vec3 bent = flow;
+        if (dot(outlet.zw,outlet.zw)>.5) {
+          vec2 dir = outlet.zw;
+          vec2 offset = local.xz-outlet.xy;
+          float along = dot(offset,dir);
+          float across = dot(offset,vec2(-dir.y,dir.x));
+          float emerge = smoothstep(-.35,1.75,reach-length(outlet.xy));
+          float spill = smoothstep(-.38,.45,along)*(1.-smoothstep(1.7,3.5,along))*emerge;
+          jet = spill*(1.-smoothstep(.52,2.28,abs(across)));
+          // The low central stream feeds the upper and side pockets.
+          filling = spill*(.15+.78*smoothstep(-.4,1.35,local.y)
+                           +.55*smoothstep(.45,1.85,abs(across)))*(1.-smoothstep(.25,.86,age));
+          vec2 rel = vec2(along-.24-.93*emerge,local.y+.35-.63*rise)+eddy.xy*.58;
+          float spin = (.49*emerge+.19*lift+.26*eddy.z)/(1.+dot(rel,rel));
+          vec2 turn = 2.*spin*(vec2(rel.y,-rel.x)-spin*rel)/(1.+spin*spin);
+          bent = parcel+vec3(dir.x*turn.x,turn.y,dir.y*turn.x);
+        }
+        vec3 uv = (flow-diverted)*.151 + eddy*.103 + vec3(.014,-.093,.006)*clock;
         vec4 a1 = texture(noiseMap,uv);
         float f = texture(noiseMap,uv*4.24 + (a1.rgb-.5)*.145 - vec3(0.,.091,0.)*clock).a;
+        // Blend densities, not coordinates of two opposing rotations.
+        // Otherwise the Jacobian collapses along the seam into streaks.
+        float jetShade = .68;
+        if (jet>.001) {
+          vec3 throatUV = (bent-.36*diverted)*.18 + eddy*.084
+                        + vec3(.014,-.118,.006)*clock;
+          vec4 throat = texture(noiseMap,throatUV);
+          jetShade = texture(noiseMap,throatUV+sunDir*.081).a;
+          a1 = mix(a1,throat,jet);
+          f = mix(f,texture(noiseMap,throatUV*3.21+(throat.rgb-.5)*.135).a,jet);
+          flow = mix(flow,bent,jet);
+        }
         float cloud = dot(vec3(a0.a,a1.a,f),vec3(.45,.34,.21));
-        q -= advection*vec3(.21,.302,.21);
+        q -= (advection+.43*diverted)*vec3(.21,.302,.21);
         float roll = .16 + .16*(1.-lift);
         vec3 deformed = q + eddy*.19 + (a1.rgb-.5)*.175
                       + (flow-parcel)*vec3(.21,.30,.21)*roll;
         // Along the floor the low sheet feeds the rising curls. Suppress
         // isolated high-frequency puffs where the sheet thins out.
         float ground = 1.-smoothstep(-1.16,-.57,local.y);
-        float edge = plume(deformed) + (.68-cloud)*.94;
+        // The ground layer diffuses fine detail faster than the rising head.
+        float low = 1.-smoothstep(-.46,1.46,local.y);
+        float edge = plume(deformed) + (.68-cloud)*(.94-.38*low);
         vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(1.03,1.68,1.04);
         // Clear the low sheet while cohesive lobes linger overhead.
         float erosion = fade*(.34+(.68-cloud)*1.4 + .19*ground + (.68-a1.a)*.47);
-        edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.77) + erosion;
+        edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.89) + erosion;
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
         density *= 1.-smoothstep(.89,1.02,r);
         // Momentum is lost at a turn. A second, slower front fills the
         // sheltered wake after the initial free-air pulse has passed.
         float lag = smoothstep(.07,1.15,detour);
-        float front = travel + (.67-f)*.56 + lag*1.85*(1.-smoothstep(.14,.73,age));
+        float front = travel + filling + (.67-f)*.56 + lag*1.85*(1.-smoothstep(.14,.73,age));
         density *= 1.-smoothstep(reach-.67,reach+.64,front);
         if (density < .003) discard;
 
@@ -408,16 +448,19 @@ function volume(mobile, shadows, lamps) {
         }
         density *= channel*(1.+.23*curl);
         flash += .067*spark;
-        density *= smoothstep(-1.39,-1.04,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade)*(1.-.63*fade);
+        density *= smoothstep(-1.5,-1.20,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade)*(1.-.63*fade);
         // Estimate self-shadowing from the actual lobes along the sun ray.
         // A bump which protrudes beyond the next fold catches direct light.
         float shade = texture(noiseMap,uv + sunDir*.068).a;
+        shade = mix(shade,.4*.68+.6*jetShade,jet);
         vec3 lightStep = sunDir*vec3(.22,.31,.22);
-        float blocker = plume(deformed+lightStep) + (.68-shade)*.57;
+        float blocker = plume(mix(deformed,q+.1*eddy,.55*low)+lightStep)
+                      + (.68-shade)*(.57-.32*low);
         float transmission = smoothstep(.32,.88,blocker+.69*erosion);
         // Sunlight reaches the inner face exposed by the blast.
         transmission = mix(transmission,1.,min(exposed,1.));
         float folds = (a1.a-shade)*.38 + (f-.67)*.22 + (a0.a-.67)*.22;
+        folds *= 1.-.54*low;
         float sun = field.g * sunlight * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
         // Broad overhead occlusion follows the moving heads, independently
         // of the directional sunlight that grazes their fine detail.
@@ -431,6 +474,7 @@ function volume(mobile, shadows, lamps) {
         vec3 color = mix(vec3(.005,.009,.017),vec3(.058,.103,.176),sky)*(.54+.46*pocket)
                    + vec3(.637,.405,.19)*sun*sun + vec3(.064,.035,.013)*field.a
                    + vec3(.008,.006,.004)*bounce*pocket
+                   + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
                    + vec3(.05,.028,.012)*field.g*sky;
         // Forward scattering peaks on sunlit, optically thin folds.
         color += vec3(.37,.25,.14)*forwardScatter*sun*transmission
@@ -846,7 +890,7 @@ export class Grenades {
           sample.fromArray(this.world.smokeLights[0].p);
           sample.y=1.36;
         }
-        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data);
+        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data, u.outlet.value);
         u.fillMap.value.needsUpdate = true;
       }
     }
@@ -871,6 +915,17 @@ export class Grenades {
     const direction = end.clone().sub(start).multiplyScalar(1/length);
     this.holes.unshift({start:start.clone(), direction, length, life, left:life});
     if (this.holes.length > 16) this.holes.pop();
+  }
+
+  prepareSmoke(item, center) {
+    // Rollback can move a predicted resting point before detonation.
+    if (item.origin?.equals(center)) return;
+    const u = item.effect.material.uniforms;
+    item.origin = center.clone();
+    u.seed.value.copy(center).multiplyScalar(.057);
+    u.sunDir.value.copy(this.world.sunDirection).negate();
+    smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data, u.outlet.value);
+    u.fillMap.value.needsUpdate = true;
   }
 
   update(info, local, dt) {
@@ -938,6 +993,12 @@ export class Grenades {
         body.rotation.y += spin*.29;
         body.rotation.z += spin*(item.lastBounce === -200 ? .18 : -.5);
         if (!speed2) {
+          // Spread stationary grenades' grid builds across the last fuse ticks.
+          if (kind && phase >= -2 - slot % 5) {
+            effect.position.copy(body.position);
+            effect.position.y += 1.28;
+            this.prepareSmoke(item, effect.position);
+          }
           const settle = 1-Math.exp(-22*dt);
           body.rotation.x += (Math.PI/2 + Math.PI*Math.floor(body.rotation.x/Math.PI) - body.rotation.x)*settle;
           body.position.y += kind ? .05 : .08;
@@ -959,13 +1020,7 @@ export class Grenades {
       this.clouds.push(effect);
       const center = effect.position;
       center.y += 1.28;
-      if (first || item.origin.distanceToSquared(center) > .01) {
-        item.origin = center.clone();
-        u.seed.value.copy(center).multiplyScalar(.057);
-        u.sunDir.value.copy(this.world.sunDirection).negate();
-        smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data);
-        u.fillMap.value.needsUpdate = true;
-      }
+      this.prepareSmoke(item, center);
       u.age.value = age;
       // Adjacent rolls exchange height as they turn. Compute the four
       // centres once per cloud, shared by the density and both light probes.

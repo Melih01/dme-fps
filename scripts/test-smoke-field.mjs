@@ -99,4 +99,21 @@ fill(box([0,1,.8],[10,10,.035]));
 assert.equal(data[at(0,0,6)],255);
 fill();
 assert.equal(data[at(4,0,8)],directDiagonal);
+// A doorway can redirect the plume, but a solid wall, an unreachable
+// opening or a waist-high row of crates must not generate an outlet.
+const exit = new Float32Array(4);
+const door = [box([1.92,1.7,-5],[.1,1.7,4.3]),box([1.92,1.7,5],[.1,1.7,4.3]),
+              box([1.92,2.86,0],[.1,.47,.7])];
+function findExit(boxes) {
+  smokeField(center,[box([0,-.5,0],[9,.5,9]),box([0,3.5,0],[9,.2,9]),...boxes],()=>255,data,exit);
+  return Array.from(exit);
+}
+assert.deepEqual(findExit(door).slice(1),[0,1,0]);
+assert.ok(Math.abs(exit[0]-1.92)<.01);
+assert.ok(data[at(9,0,0)]<255);
+assert.deepEqual(findExit(door.map(({p,h})=>box([-p[2],p[1],-p[0]],[h[2],h[1],h[0]]))).slice(2),[0,-1]);
+assert.deepEqual(findExit(door.slice(0,2)),[0,0,0,0]);
+assert.deepEqual(findExit([...door,box([1.92,1.25,0],[.1,1.25,.7])]),[0,0,0,0]);
+assert.equal(data[at(9,0,0)],255);
+assert.deepEqual(findExit([...door,box([.96,1,0],[.1,9,9])]),[0,0,0,0]);
 console.log('Smoke field OK');

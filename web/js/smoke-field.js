@@ -249,7 +249,42 @@ export function lampField(obstacles, lights) {
   return {data,nx,ny,nz,cell,ox,oy,oz};
 }
 
-export function smokeField(center, obstacles, sunlight, data) {
+// Find the nearest reachable, lintelled gap in the waist-high slice.
+// Requiring open air on both faces excludes thin insets and blind pockets.
+// The port's doorways run along X or Z. Store the throat and outward axis.
+function outletAt(source, out) {
+  const sx=source%N, sz=Math.floor(source/ROW);
+  let nearest=5.1;
+  for (const axis of [1,ROW]) {
+    const side=axis===1 ? ROW : 1;
+    for (let plane=2;plane<N-2;plane++) {
+      let jamb=-1;
+      for (let j=0;j<N;j++) {
+        const i=plane*axis+H*N+j*side;
+        if (!solid[i]) continue;
+        const width=j-jamb-1;
+        if (jamb>=0 && width>=2 && width<=7) {
+          const mid=(j+jamb)/2;
+          const k=plane*axis+H*N+Math.floor(mid)*side;
+          const x=axis===1 ? plane : mid, z=axis===1 ? mid : plane;
+          const d=axis===1 ? x-sx : z-sz;
+          if (d && arrival[k]*CELL<nearest && !solid[k-2*axis] && !solid[k+2*axis]
+              && !solid[k-2*N] && (solid[k+3*N] || solid[k+4*N] || solid[k+5*N])) {
+            nearest=arrival[k]*CELL;
+            out[0]=(x-H)*CELL;
+            out[1]=(z-H)*CELL;
+            out[2]=axis===1 ? Math.sign(d) : 0;
+            out[3]=axis===ROW ? Math.sign(d) : 0;
+          }
+        }
+        jamb=j;
+      }
+    }
+  }
+}
+
+export function smokeField(center, obstacles, sunlight, data, outlet) {
+  if (outlet) outlet.fill(0);
   solid.fill(0);
 
   // Unreachable cells have no light. Linear filtering must not create
@@ -270,6 +305,7 @@ export function smokeField(center, obstacles, sunlight, data) {
   for (let i=0;i<COUNT;i++) if (solid[i]) data[4*i+2]=1;
   if (source<0) return;
   propagate(source);
+  if (outlet) outletAt(source,outlet);
   diffuseSky();
   const startX=source%N, startY=Math.floor(source/N)%N, startZ=Math.floor(source/ROW);
   for (let i=0;i<COUNT;i++) {
