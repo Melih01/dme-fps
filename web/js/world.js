@@ -663,6 +663,7 @@ export class World {
 
   async load(url) {
     const level = await (await fetch(url)).json();
+    this.smokeObstacles = level.boxes.filter(b => b.solid);
     this.spawns = level.spawns;
     const detailed = new Set();
     const textures = new THREE.TextureLoader();

@@ -413,13 +413,17 @@ export class WeaponView {
     const time = this._release;
     this._drawTime = (this._drawTime || 0) + delta;
     const ready = time === undefined ? smoothstep(this._drawTime,0,.22) : 1;
-    const swing = time === undefined ? 0 : smoothstep(time,0,.145);
-    const follow = time === undefined ? 0 : smoothstep(time,.11,.39);
-    const open = time === undefined ? 0 : smoothstep(time,.035,.12);
-    hand.position.set(.136 - .112*swing + .11*follow,
-      -.094 - .22*(1-ready) + .124*Math.sin(swing*Math.PI) - .25*follow + .003*Math.sin(this._drawTime*4),
-      -.387 + .08*(1-ready) - .18*swing + .16*follow);
-    hand.rotation.set(.13 - swing*.65 - follow*.55, -.24 + .45*swing, -.32 + .52*swing);
+    const cock = time === undefined ? smoothstep(this._drawTime,.12,.34) : 1;
+    const swing = time === undefined ? 0 : smoothstep(time,0,.135);
+    const follow = time === undefined ? 0 : smoothstep(time,.105,.39);
+    const open = time === undefined ? 0 : smoothstep(time,.024,.105);
+    const windup = cock*(1-swing);
+    const lift = Math.sin(swing*Math.PI);
+    hand.position.set(.115 + .012*windup - .105*swing + .105*follow,
+      -.105 - .22*(1-ready) + .032*windup + .103*lift - .24*follow + .003*Math.sin(this._drawTime*4),
+      -.405 + .08*(1-ready) + .038*windup - .204*swing + .16*follow);
+    hand.rotation.set(.13 + .24*windup - swing*.85 - follow*.42,
+      -.24 - .14*windup + .49*swing, -.32 - .19*windup + .65*swing);
     if (this._throwGlove) {
       this._throwGlove.morphTargetInfluences[0] = 1-open;
       this._throwGlove.morphTargetInfluences[1] = open;
@@ -431,10 +435,10 @@ export class WeaponView {
   }
 
   // Reproject the cap from the narrower weapon FOV at the same view depth.
-  throwOrigin(camera, out) {
+  throwOrigin(camera, out, center = false) {
     const model = this._canisters?.find(canister => canister.visible);
     if (!this._throwRig?.visible || !model) return false;
-    model.localToWorld(out.set(0, .15, 0));
+    model.localToWorld(out.set(0, center ? 0 : .15, 0));
     this.camera.worldToLocal(out);
     const scale = this.camera.projectionMatrix.elements[5] / camera.projectionMatrix.elements[5];
     out.x *= scale;

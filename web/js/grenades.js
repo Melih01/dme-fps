@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { HEADER, STRIDE, TICK_HZ } from './core.js';
 import { softTexture } from './world.js';
+import { GRID, EXTENT, smokeField } from './smoke-field.js';
 
 const V = THREE.Vector3;
 const bits = [64, 128];
@@ -25,6 +26,10 @@ function noiseVolume() {
 // Slice the density field in view space, back to front. The depth test clips
 // each slice against solid cover, including players standing inside the plume.
 function volume(mobile) {
+  const fill = new THREE.Data3DTexture(new Uint8Array(2 * GRID ** 3), GRID, GRID, GRID);
+  fill.format = THREE.RGFormat;
+  fill.minFilter = fill.magFilter = THREE.LinearFilter;
+  fill.unpackAlignment = 1;
   const layers = mobile ? 12 : 20;
   const geometry = new THREE.InstancedBufferGeometry();
   const plane = new THREE.PlaneGeometry(2, 2);
@@ -35,51 +40,75 @@ function volume(mobile) {
     transparent: true, depthWrite: false,
     uniforms: {
       noiseMap: { value: noiseVolume() }, age: { value: 0 },
-      bounds: { value: new THREE.Vector4(5, 5, 5, 5) },
+      fillMap: { value: fill }, sunDir: { value: new V() },
+      blast: { value: new THREE.Vector4(0,0,0,0) },
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       ends: { value: Array.from({length: 4}, () => new V()) },
     },
-    defines: { LAYERS: layers.toFixed(1) },
+    defines: { EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
       varying vec3 local;
       uniform float age;
       void main(){
-        float spread = 1.0 - exp(-3.6 * age);
-        float depth = ((float(gl_InstanceID) + .5) * 2.0 / LAYERS - 1.0);
-        vec3 offset = vec3(position.xy, depth) * (4.9 * spread);
+        float spread = 1.0 - exp(-2.8 * age);
+        float depth = (float(gl_InstanceID) + .5) * 2.0 / LAYERS - 1.0;
+        vec3 offset = vec3(position.xy, depth) * (4.95 * spread);
         local = offset * mat3(viewMatrix);
-        gl_Position = projectionMatrix * (modelViewMatrix[3] + vec4(offset, 0.0));
+        local.y -= 1.12 * (1.0-spread);
+        gl_Position = projectionMatrix * (modelViewMatrix[3] + vec4(mat3(viewMatrix)*local, 0.0));
       }`,
     fragmentShader: `
       precision highp sampler3D;
       varying vec3 local;
-      uniform sampler3D noiseMap;
+      uniform sampler3D noiseMap, fillMap;
       uniform float age;
-      uniform vec4 bounds;
-      uniform vec4 cuts[4];
+      uniform vec3 sunDir;
+      uniform vec4 cuts[4], blast;
       uniform vec3 ends[4];
       void main(){
-        vec3 p = local / max(.04, 1.0 - exp(-3.6 * age));
-        vec3 q = p * vec3(.235,.355,.235);
+        float spread = 1.0 - exp(-2.8 * age);
+        vec3 p = (local + vec3(0.,1.12*(1.-spread),0.)) / max(.025,spread);
+        vec3 q = p * vec3(.21,.31,.21);
         float r = length(q);
-        if (r > 1.16 || any(greaterThan(vec4(local.xz, -local.xz), bounds))) discard;
-        vec3 drift = vec3(.035,-.19,.02) * age;
-        float n = texture(noiseMap, (p + drift) * .047).r;
-        float f = texture(noiseMap, (p + drift * 1.8) * .126 + n * .039).r;
-        float cloud = n * .58 + f * .42;
-        float density = 1.0 - smoothstep(.46,.95,r + (.5-cloud)*.77);
-        density *= smoothstep(-1.27,-.64,local.y);
-        density *= .65 + .7 * cloud;
+        if (r > 1.04) discard;
+        vec2 field = texture(fillMap,local/EXTENT+.5).rg;
+        float reach = 5.15*spread;
+        float travel = field.r * (255./32.);
+        if (travel > reach+.65) discard;
+
+        // Coarse billows roll upwards. Smaller eddies curl around their edges.
+        vec3 uv = (p + vec3(.04,-.21,.028)*age) * .031;
+        float n = texture(noiseMap,uv).r;
+        float f = texture(noiseMap,uv*2.63 + n*.042 - vec3(0.,age*.014,0.)).r;
+        float cloud = .64*n + .36*f;
+        float fade = smoothstep(11.,14.,age);
+        float edge = r + (.5-cloud)*.68 + fade*(.69-.6*f);
+        float density = (1.-smoothstep(.52,.96,edge)) * (.57+.85*cloud);
+        density *= 1.-smoothstep(reach-.85,reach+.65,travel+(.5-f)*.75);
+        if (density < .003) discard;
+
+        float flash = 0.;
+        if (blast.w > 0.) {
+          float d = length(local-blast.xyz) + (cloud-.5)*1.4;
+          density *= smoothstep(blast.w*.69,blast.w,d);
+          flash = .24 * smoothstep(4.,6.,blast.w) * (1.-smoothstep(3.,6.,d));
+        }
         for(int i=0;i<4;i++){
           if(cuts[i].w <= 0.0) continue;
           vec3 a = local - cuts[i].xyz, b = ends[i] - cuts[i].xyz;
           float t = clamp(dot(a,b)/max(.0001,dot(b,b)),0.,1.);
-          density *= smoothstep(.38,1.,length(a-b*t)/cuts[i].w);
+          float d = length(a-b*t)/cuts[i].w + (f-.5)*.48;
+          density *= smoothstep(.56,1.,d);
+          flash += .36*smoothstep(.48,.56,cuts[i].w)*(1.-smoothstep(.8,2.,d));
         }
-        density *= smoothstep(0.,.45,age) * (1.-smoothstep(11.4,14.,age));
-        float light = clamp(.29 + .34*q.y + .21*q.z + .18*q.x + .81*(cloud-.5),0.,1.);
-        vec3 color = mix(vec3(.038,.041,.05),vec3(.63,.51,.39),light);
-        gl_FragColor = vec4(color,1.-exp(-density * 17.0 / LAYERS));
+        density *= smoothstep(-1.43,-.96,local.y) * smoothstep(0.,.32,age) * (1.-fade);
+        float shade = texture(noiseMap,uv+sunDir*.024).r;
+        float detail = texture(noiseMap,uv*5.7 + f*.043 - age*.018).r;
+        float rim = .16 + .48*q.y + .45*dot(q,sunDir) + .74*(cloud-shade) + .31*(detail-.5) + .17*r;
+        float light = clamp(rim * (.28+.72*field.g),0.,1.);
+        vec3 color = mix(vec3(.029,.041,.063),vec3(.65,.55,.43),light*light);
+        color += flash * vec3(1.,.38,.09);
+        gl_FragColor = vec4(color,1.-exp(-density * 19.0 / LAYERS));
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
@@ -141,6 +170,74 @@ export function projectile(smoke) {
   return group;
 }
 
+function drawRibbon(mesh, points, last, camera, trail = false) {
+  const positions = mesh.geometry.attributes.position;
+  const tangent = new V(), eye = new V(), side = new V(), prev = new V(1,0,0);
+  for (let i = 0; i <= last; i++) {
+    const point = points[i];
+    tangent.subVectors(points[Math.min(i+1,last)], points[Math.max(i-1,0)]);
+    eye.subVectors(point, camera.position);
+    side.crossVectors(tangent, eye);
+    if (side.lengthSq() < 1e-12) side.copy(prev);
+    if (side.dot(prev) < 0) side.negate();
+    prev.copy(side.normalize());
+    const width = trail ? .0065*Math.sqrt(i/last) : .0055;
+    side.multiplyScalar(width * eye.length() / camera.projectionMatrix.elements[5]);
+    positions.setXYZ(i*2, point.x-side.x, point.y-side.y, point.z-side.z);
+    positions.setXYZ(i*2+1, point.x+side.x, point.y+side.y, point.z+side.z);
+  }
+  positions.needsUpdate = true;
+  mesh.geometry.setDrawRange(0,last*6);
+}
+
+// A short, depth-tested trace of the local player's actual flight and rebounds.
+function makeTrail(line, scene, kind) {
+  const paint = line.material.clone();
+  paint.depthTest = true;
+  paint.color.setHex(kind ? 0x91edff : 0xffb543);
+  const mesh = new THREE.Mesh(line.geometry.clone(),paint);
+  mesh.frustumCulled = mesh.visible = false;
+  scene.add(mesh);
+  return {mesh, samples: Array.from({length: 31}, () => new V()), count: 0};
+}
+
+function trace(item, camera, weapon) {
+  const {trail, body, flight, phase} = item;
+  const {mesh, samples} = trail;
+  mesh.visible = false;
+  if (!item.own || phase >= 0) return;
+  if (flight < 7 && weapon.throwOrigin(camera, item.hand, true)) {
+    body.visible = false;
+    trail.count = 0;
+    trail.inHand = true;
+    return;
+  }
+  body.visible = true;
+  if (trail.inHand) {
+    trail.inHand = false;
+    trail.start = flight;
+    samples[trail.count++].copy(item.hand);
+  }
+  // Blend away the viewmodel offset only until the first collision.
+  if (flight < trail.start + 6 && item.lastBounce === -200) {
+    const t = (flight - trail.start + 1) / 7;
+    body.position.lerp(item.hand,(1-t)**2);
+    body.scale.setScalar(.48+.52*t);
+  } else body.scale.setScalar(1);
+  if (trail.tick !== phase) {
+    trail.tick = phase;
+    if (trail.count === samples.length) {
+      samples.push(samples.shift());
+      trail.count--;
+    }
+    samples[trail.count++].copy(body.position);
+  }
+  if (trail.count < 2) return;
+  mesh.material.opacity = .87*Math.min(1,Math.sqrt(item.speed2)/2);
+  mesh.visible = mesh.material.opacity > .01;
+  if (mesh.visible) drawRibbon(mesh,samples,trail.count-1,camera,true);
+}
+
 export class Grenades {
   constructor(scene, world, fx, touch, sfx) {
     Object.assign(this, {scene, world, fx, touch, sfx});
@@ -169,6 +266,7 @@ export class Grenades {
     this.cancel();
     this.items = [];
     this.holes = [];
+    this.blasts = [];
     this.controls = ['frag','smoke'].map((name,i) => {
       if (touch) return touch.root.querySelector('.'+name);
       const label = document.createElement('span');
@@ -198,6 +296,9 @@ export class Grenades {
   }
 
   preview(core, camera, weapon, yaw, pitch, delta) {
+    for (const item of this.items) {
+      if (item?.trail) trace(item,camera,weapon);
+    }
     const points = this.points;
     this.guide.visible = false;
     if (!this.held || !weapon.throwOrigin(camera, points[0])) return;
@@ -221,22 +322,7 @@ export class Grenades {
     // Fade out the hand offset before the first contact, keeping the endpoint fixed.
     const offset = new V().subVectors(points[0], camera.position);
     for (let i = 1; i < lead; i++) points[i].addScaledVector(offset, (1-i/lead) ** 2);
-    const positions = this.line.geometry.attributes.position;
-    const tangent = new V(), eye = new V(), side = new V(), prev = new V(1,0,0);
-    for (let i = 0; i <= last; i++) {
-      const point = points[i];
-      tangent.subVectors(points[Math.min(i+1,last)], points[Math.max(i-1,0)]);
-      eye.subVectors(point, camera.position);
-      side.crossVectors(tangent, eye);
-      if (side.lengthSq() < 1e-12) side.copy(prev);
-      if (side.dot(prev) < 0) side.negate();
-      prev.copy(side.normalize());
-      side.multiplyScalar(.0055 * eye.length() / camera.projectionMatrix.elements[5]);
-      positions.setXYZ(i*2, point.x-side.x, point.y-side.y, point.z-side.z);
-      positions.setXYZ(i*2+1, point.x+side.x, point.y+side.y, point.z+side.z);
-    }
-    positions.needsUpdate = true;
-    this.line.geometry.setDrawRange(0,last*6);
+    drawRibbon(this.line, points, last, camera);
     const p = points[last];
     this.marker.position.copy(p);
     this.marker.position.y += .035;
@@ -251,9 +337,10 @@ export class Grenades {
     this.previousMask = 0;
     for (const item of this.items) if (item) {
       item.phase = 0;
+      if (item.trail) item.trail.mesh.visible = false;
       item.body.visible = item.effect.visible = false;
     }
-    this.holes.length = 0;
+    this.holes.length = this.blasts.length = 0;
   }
 
   create(kind) {
@@ -267,8 +354,11 @@ export class Grenades {
 
   cut(start, end, blast = false) {
     if (!blast && !this.items.some((item,i) => i % 2 && item?.phase > 0)) return;
-    const life = blast ? 1.9 : .62;
-    this.holes.unshift({start: start.clone(), end: end.clone(), radius: blast ? 6.5 : .56, life, left: life});
+    if (blast) {
+      this.blasts.unshift({start: start.clone(), left: 1.9});
+      return;
+    }
+    this.holes.unshift({ray: new THREE.Line3(start.clone(),end.clone()), left: .62});
     if (this.holes.length > 16) this.holes.pop();
   }
 
@@ -282,8 +372,10 @@ export class Grenades {
     this.ready = this.available && info[me + 31] === 0;
     if (!this.available || !((this.held || this.queued) & mask)) this.cancel();
     this.controls.forEach((el,i) => el.classList.toggle('spent', !(mask & bits[i])));
-    for (let i = this.holes.length - 1; i >= 0; i--) {
-      if ((this.holes[i].left -= dt) <= 0) this.holes.splice(i,1);
+    for (const list of [this.holes, this.blasts]) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if ((list[i].left -= dt) <= 0) list.splice(i,1);
+      }
     }
     for (let j = 0; j < info[0] * 2; j++) {
       const kind = j % 2;
@@ -296,9 +388,9 @@ export class Grenades {
       const previous = item.phase;
       item.phase = phase;
       const own = Math.floor(j / 2) === local;
-      // The first-person glove still carries the shell during the first four ticks.
-      const flight = phase + (kind ? 90 : 108);
-      body.visible = phase < 0 && (!own || flight >= 4);
+      item.flight = phase + (kind ? 90 : 108);
+      body.visible = phase < 0;
+      item.own = own;
       effect.visible = phase > 0;
       if (!phase) continue;
       body.position.fromArray(info, at + 1);
@@ -308,12 +400,27 @@ export class Grenades {
           if (own) this.sfx.play('throw', -3);
           else this.sfx.playAt('throw',body.position,-6);
           item.lastBounce = -200;
+          body.rotation.set(-.32,.13,.14);
+          body.scale.setScalar(1);
+          if (own) {
+            item.hand ??= new V();
+            item.trail ??= makeTrail(this.line,this.scene,kind);
+            Object.assign(item.trail,{count:0, inHand:false, start:-10, tick:null});
+          }
         } else if (phase - item.lastBounce >= 6 && phase > previous && item.speed2 > 4 && speed2 < item.speed2 * .65) {
           item.lastBounce = phase;
           this.sfx.playAt('bounce',body.position,Math.max(-22,-5 + 10*Math.log10(item.speed2/180)),kind ? 1.16 : .95);
         }
         item.speed2 = speed2;
-        body.rotation.set(phase*.18, phase*.07, phase*.11);
+        const spin = Math.sqrt(speed2) * dt;
+        body.rotation.x -= spin*.89;
+        body.rotation.y += spin*.29;
+        body.rotation.z += spin*(item.lastBounce === -200 ? .18 : -.5);
+        if (!speed2) {
+          const settle = 1-Math.exp(-22*dt);
+          body.rotation.x += (Math.PI/2 + Math.PI*Math.floor(body.rotation.x/Math.PI) - body.rotation.x)*settle;
+          body.position.y += kind ? .05 : .08;
+        }
         continue;
       }
       const age = phase / TICK_HZ;
@@ -329,22 +436,35 @@ export class Grenades {
         continue;
       }
       const u = effect.material.uniforms;
-      effect.position.y += 1.22;
-      if (first) {
-        const center = effect.position;
-        [new V(1,0,0),new V(0,0,1),new V(-1,0,0),new V(0,0,-1)].forEach((axis,i) => {
-          const hit = this.world.raycast(center, center.clone().addScaledVector(axis,5));
-          u.bounds.value.setComponent(i,hit ? center.distanceTo(hit.point) : 5);
-        });
+      const center = effect.position;
+      center.y += 1.28;
+      if (first || item.origin.distanceToSquared(center) > .01) {
+        item.origin = center.clone();
+        u.sunDir.value.copy(this.world.sunDirection).negate();
+        smokeField(center, this.world.smokeObstacles, u.sunDir.value, u.fillMap.value.image.data);
+        u.fillMap.value.needsUpdate = true;
       }
       u.age.value = age;
+      const blast = u.blast.value;
+      blast.w = 0;
+      let closestEdge = 5;
+      for (const h of this.blasts) {
+        const radius = 6.3 * THREE.MathUtils.smoothstep(1.9-h.left,0,.16)
+          * THREE.MathUtils.smoothstep(h.left,0,1.77);
+        const edge = center.distanceTo(h.start) - radius;
+        if (edge < closestEdge) {
+          closestEdge = edge;
+          blast.set(h.start.x-center.x,h.start.y-center.y,h.start.z-center.z,radius);
+        }
+      }
       let count = 0;
-      for (const h of this.holes) {
+      for (const {ray,left} of this.holes) {
         if (count === 4) break;
-        const cut = u.cuts.value[count];
-        cut.set(h.start.x-effect.position.x,h.start.y-effect.position.y,h.start.z-effect.position.z,
-          h.radius * Math.sqrt(h.left/h.life));
-        u.ends.value[count++].copy(h.end).sub(effect.position);
+        const end = u.ends.value[count];
+        if (ray.closestPointToPoint(center,true,end).distanceToSquared(center)>30) continue;
+        const a = ray.start;
+        u.cuts.value[count++].set(a.x-center.x,a.y-center.y,a.z-center.z,.56*Math.sqrt(left/.62));
+        end.copy(ray.end).sub(center);
       }
       while (count < 4) u.cuts.value[count++].w = 0;
     }
