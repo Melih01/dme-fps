@@ -522,7 +522,7 @@ function volume(mobile, shadows, lamps, flashCount) {
             float openPath = axial*smoothstep(.12,1.6,run)*remaining;
             float facingSun = max(0.,-dot(delta,sunDir))/max(dist,.04);
             // Break up the lit band on the same folds as the closing lip.
-            float scatter = .15+.35*smoothstep(-.2,.22,fold+.65*(a0.a-.67));
+            float scatter = .19+.39*smoothstep(-.2,.22,fold+.65*(a0.a-.67));
             exposed = max(exposed,lip*facingSun);
             shaft = max(shaft,lip*scatter*openPath);
           }
@@ -744,9 +744,9 @@ function volume(mobile, shadows, lamps, flashCount) {
         // fold. Use the transported density difference along the light
         // ray, so the shade rolls with the plume even in full sun.
         float hollow = smoothstep(.015,.27,shade-cloud+.09*(.68-a0.a));
-        float occlusion = hollow*(.65-.37*low)*(.95-.52*transmission)
+        float occlusion = hollow*(.51-.26*low)*(.95-.52*transmission)
                         * (1.-.67*growth.z)*(1.-min(exposed,1.));
-        float sun = lit * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
+        float sun = lit * clamp(.19+.77*transmission + folds*.72 + .15*q.y,0.,1.);
         float frontLit = smoothstep(-.15,.92,-sunAngle);
         float fill = (.24+.76*broad)*(.64+.36*frontLit);
         // Broad overhead occlusion follows the moving heads, independently
@@ -1650,15 +1650,18 @@ export class Grenades {
       const alt = cycle<.5 ? cycle+.5 : cycle-.5;
       const blend = ramp(Math.abs(2*cycle-1),0,1);
       const circulation = ramp(age,.48,1.55)*(1-.37*fade);
-      u.current.value.set((cycle-.5)/frequency,(alt-.5)/frequency,blend,1.31*circulation);
+      u.current.value.set((cycle-.5)/frequency,(alt-.5)/frequency,blend,(1.31+.10*strength*overturn)*circulation);
       const clock = .72*pulse + .21*age + .401*Math.max(0,age-.84) - .14*Math.max(0,age-1.28);
       // Let the carrier keep moving while the ring loses energy at expiry.
       const carry = Math.max(0,clock-1.28);
-      // The initial lift slows as gas rolls back down the outer curtain.
-      // Once established, the circulation carries both scales of detail.
-      const updraft = .69*pulse+.31*clock+.82*fade;
-      u.coarseOffset.value.set(.016*clock+.005*carry,.009*clock+.006*carry,-.066*updraft);
-      u.fineOffset.value.set(.014*clock+.021*carry,-.093*updraft,.006*clock+.007*carry);
+      // Sustain a rising column after discharge, then let the
+      // cooler outer rolls take over as the supply falls off.
+      const elapsed = Math.max(0,age-1);
+      const feed = elapsed*elapsed/(elapsed+.09)+.14*ramp(elapsed,0,.75);
+      const updraft = .69*pulse+.31*clock+.82*fade+1.08*feed/(1+.17*feed);
+      const breeze = .025*feed/(1+.14*feed);
+      u.coarseOffset.value.set(.016*clock+.005*carry+breeze,.009*clock+.006*carry,-.066*updraft);
+      u.fineOffset.value.set(.014*clock+.021*carry+2*breeze,-.093*updraft,.006*clock+.007*carry);
       u.motion.value.set(pulse,clock,1-Math.exp(-1.55*age),opacityAtAge*(1-.63*fade));
       const wind = .34*THREE.MathUtils.smoothstep(age,.45,10.5)+.94*fade;
       const drift = u.drift.value.set(wind,1.12*fade,-.42*wind,fade);
