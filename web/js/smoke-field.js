@@ -249,6 +249,50 @@ export function lampField(obstacles, lights) {
   return {data,nx,ny,nz,cell,ox,oy,oz};
 }
 
+// Per detonation, measure how far the pressure front must travel beyond
+// the direct radius. A coarser grid spans the whole 7.24 m upper front.
+// Zero extra distance preserves the free-air shape, 255 means unreachable.
+export const PRESSURE_CELL = .5;
+// Resolve sub-cell contact with thin cover only when the coarse source
+// is blocked. Test the six short paths at 5 cm intervals before seeding.
+const contact = new Uint8Array(21**3);
+function contactOffset(center, obstacles, mid) {
+  contact.fill(0);
+  rasterize(contact,obstacles,PRESSURE_CELL/10,center.x-PRESSURE_CELL,
+            center.y-PRESSURE_CELL,center.z-PRESSURE_CELL,21,21,21);
+  for (const [offset,stride] of [[N,21],[1,1],[-1,-1],[ROW,441],[-ROW,-441],[-N,-21]]) {
+    if (solid[mid+offset]) continue;
+    let i=1;
+    while (i<=10 && !contact[10*(1+21+441)+i*stride]) i++;
+    if (i>10) return offset;
+  }
+  return 0;
+}
+
+export function pressureField(center, obstacles, data) {
+  const step=PRESSURE_CELL;
+  solid.fill(0);
+  rasterize(solid,obstacles,step,center.x-H*step,center.y-H*step,center.z-H*step,N,N,N);
+  const mid=H*(1+N+ROW);
+  // The grenade can be closer to a thin floor than half a voxel. Start
+  // on its own side without punching through a sealed wall.
+  data.fill(255);
+  let source=mid;
+  if (solid[mid]) {
+    const offset=contactOffset(center,obstacles,mid);
+    if (!offset) return;
+    source+=offset;
+  }
+  propagate(source);
+  const sx=source%N, sy=Math.floor(source/N)%N, sz=Math.floor(source/ROW);
+  for (let i=0;i<COUNT;i++) {
+    if (arrival[i]===Infinity) continue;
+    const x=Math.abs(i%N-sx), y=Math.abs(Math.floor(i/N)%N-sy), z=Math.abs(Math.floor(i/ROW)-sz);
+    const extra=arrival[i]-correction[origin+x+y*N+z*ROW]-Math.sqrt(x*x+y*y+z*z);
+    data[i]=Math.min(254,Math.max(0,Math.round(extra*step*32)));
+  }
+}
+
 // Find the nearest reachable, lintelled gap in the waist-high slice.
 // Requiring open air on both faces excludes thin insets and blind pockets.
 // The port's doorways run along X or Z. Store the throat and outward axis.

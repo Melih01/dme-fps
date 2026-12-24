@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { GRID, lampField, smokeField, sunVisibility } from '../web/js/smoke-field.js';
+import { GRID, pressureField, lampField, smokeField, sunVisibility } from '../web/js/smoke-field.js';
 
 const data = new Uint8Array(4*GRID**3);
 const at = (x,y,z) => 4*(x+16 + (y+12)*GRID + (z+16)*GRID**2);
@@ -8,6 +8,29 @@ function fill(...obstacles) {
   smokeField({x:0,y:1.36,z:0},[box([0,-.5,0],[15,.5,15]), ...obstacles],
     sunVisibility(obstacles,{x:.39,y:.265,z:1}),data);
 }
+// Blast paths store excess distance, independent of the smoke source.
+const paths = new Uint8Array(GRID**3);
+const probe = (x,y,z) => paths[16+x+GRID*(16+y+GRID*(16+z))];
+const floor = box([0,-.5,0],[12,.5,12]);
+const blast = (...walls) => pressureField({x:0,y:.08,z:0},[floor,...walls],paths);
+blast();
+assert.equal(probe(8,4,-6),0);
+blast(box([0,2,-1.5],[12,8,.08]));
+assert.equal(probe(0,2,-6),255);
+assert.equal(probe(0,2,6),0);
+blast(box([0,2,-1.5],[1,8,.08]));
+assert.ok(probe(0,2,-6)>0 && probe(0,2,-6)<255);
+blast(box([-6,2,-1.5],[5.2,8,.08]),box([6,2,-1.5],[5.2,8,.08]));
+assert.equal(probe(0,2,-6),0);
+for (const sign of [-1,1]) {
+  // A thin wall can occupy the coarse source cell on either side.
+  blast(box([sign*.17,2,0],[.075,8,12]));
+  assert.equal(probe(sign*5,1,0),255);
+  assert.equal(probe(-sign*5,1,0),0);
+}
+blast();
+assert.equal(probe(5,1,0),0);
+
 fill();
 assert.equal(data[at(0,0,0)],0);
 assert.equal(data[at(0,-1,0)],255);

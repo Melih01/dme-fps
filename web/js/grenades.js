@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { TRACER_LENGTH, TRACER_SPEED } from './effects.js';
 import { HEADER, STRIDE, TICK_HZ } from './core.js';
-import { GRID, EXTENT, lampField, smokeField, sunVisibility } from './smoke-field.js';
+import { GRID, EXTENT, PRESSURE_CELL, pressureField, lampField, smokeField, sunVisibility } from './smoke-field.js';
 
 const V = THREE.Vector3;
 const bits = [64, 128];
@@ -81,6 +81,7 @@ function volume(mobile, shadows, lamps) {
       noiseMap: { value: noiseVolume() }, age: { value: 0 },
       lampMap: { value: lamps.map }, lampOrigin: { value: lamps.origin }, lampScale: { value: lamps.scale },
       fillMap: { value: fill }, sunDir: { value: new V() },
+      firstPath: { value: null }, secondPath: { value: null },
       waveTimes: { value: new THREE.Vector4() },
       glow: { value: new THREE.Vector4(0,0,0,0) },
       plumes: { value: shadows.volumes }, plumeOpacity: { value: shadows.opacity },
@@ -92,7 +93,7 @@ function volume(mobile, shadows, lamps) {
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       tracks: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
     },
-    defines: { CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
+    defines: { PRESSURE_SPAN: (GRID*PRESSURE_CELL).toFixed(2), CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
       varying vec3 local;
       varying float spread;
@@ -246,7 +247,7 @@ function volume(mobile, shadows, lamps) {
       varying vec2 innerLight;
       varying float sunlight;
       varying vec3 lampLight;
-      uniform sampler3D noiseMap, fillMap;
+      uniform sampler3D noiseMap, fillMap, firstPath, secondPath;
       uniform float age;
       uniform vec3 sunDir;
       uniform vec4 drift, outlet;
@@ -292,15 +293,27 @@ function volume(mobile, shadows, lamps) {
           float low = 1.-smoothstep(-1.19,.31,local.y);
           float high = smoothstep(-.41,1.3,local.y);
           float pressure = wave.w*(1.+.14*high-.45*low*recovery);
-          float d = dist/max(.001,pressure);
+          // Only the direct ray carries the flash. Pressure can still
+          // reach sheltered air by travelling around an obstacle.
+          float light = i==0 ? waveTimes.z*visibility.y : waveTimes.w*visibility.z;
+          flash += light*(1.-smoothstep(.6,5.8,dist));
+          if (dist>1.12*pressure) continue;
+          vec3 coords = delta/PRESSURE_SPAN+.5;
+          float extra = i==0 ? texture(firstPath,coords).r : texture(secondPath,coords).r;
+          if (extra>.94) continue;
+          float d = (dist+extra*(255./32.))/max(.001,pressure);
           if (d<.49) discard;
           gap = min(gap,d);
-          float away = (d-.86)*4.;
-          float weight = max(0.,1.-away*away)*smoothstep(.0,1.5,pressure);
+          // Roll the compressed lip up and back into the cavity. A smooth
+          // falloff keeps the backtrace continuous at the outer edge.
+          float rim = 1.-smoothstep(.025,.35,abs(d-.88));
+          float weight = rim*smoothstep(.0,1.5,pressure);
           ring = max(ring,weight);
-          push += (delta*(.23-.38*recovery)+vec3(0.,.14+.68*recovery,0.))*weight;
+          vec3 normal = delta/max(.01,dist);
+          vec3 riseAlongRim = vec3(0.,1.,0.)-normal*normal.y;
+          push += (normal*(.54-.96*recovery-.19*local.y)
+                  + riseAlongRim*(.27+.36*recovery+.75*(d-.86)))*weight;
           exposed = max(exposed,-dot(delta,sunDir)*weight/max(.01,dist));
-          flash += (i==0 ? waveTimes.z*visibility.y : waveTimes.w*visibility.z)*(1.-smoothstep(.6,5.8,dist));
         }
         vec4 field = texture(fillMap,local/EXTENT+.5);
         float reach = 5.15*spread;
@@ -444,7 +457,7 @@ function volume(mobile, shadows, lamps) {
           flash += visibility.x * glow.w * max(0.,1.-d2*.19)/(.58+d2);
         }
         if (gap<1.25) {
-          float breakup = (cloud-.67)*.42 + (f-.67)*.15;
+          float breakup = (a0.a-.67)*.21 + (a1.a-.67)*.079 + (f-.67)*.042;
           float d = gap + clamp(breakup,-.21,.17);
           density *= smoothstep(.67,1.,d)*(1.+.36*ring);
         }
@@ -794,6 +807,7 @@ export class Grenades {
     };
     this.holes = [];
     this.blasts = [];
+    this.pathPool = [];
     this.controls = ['frag','smoke'].map((name,i) => {
       if (touch) return touch.root.querySelector('.'+name);
       const label = document.createElement('span');
@@ -867,9 +881,11 @@ export class Grenades {
     for (const shadow of this.world.smokeShadows.volumes) shadow.w = 0;
     for (const item of this.items) if (item) {
       item.phase = 0;
+      if (item.pendingPath) { this.pathPool.push(item.pendingPath); item.pendingPath = null; }
       if (item.trail) item.trail.mesh.visible = false;
       item.body.visible = item.effect.visible = false;
     }
+    for (const blast of this.blasts) if (blast.path) this.pathPool.push(blast.path);
     this.holes.length = this.blasts.length = 0;
   }
 
@@ -901,6 +917,9 @@ export class Grenades {
           sample.fromArray(this.world.smokeLights[0].p);
           sample.y=1.36;
         }
+        const path = this.pressurePath({start:sample});
+        u.firstPath.value = path;
+        this.pathPool.push(path);
         smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data, u.outlet.value);
         u.fillMap.value.needsUpdate = true;
       }
@@ -914,10 +933,10 @@ export class Grenades {
     return { body, effect, phase: 0 };
   }
 
-  cut(start, end, blast = false, age = 0) {
+  cut(start, end, blast = false, age = 0, path = null) {
     if (!blast && !this.items.some((item,i) => i % 2 && item?.phase > 0)) return;
     if (blast) {
-      this.blasts.unshift({start: start.clone(), left: PRESSURE_LIFE-age});
+      this.blasts.unshift({start: start.clone(), left: PRESSURE_LIFE-age, path});
       return;
     }
     const length = start.distanceTo(end);
@@ -926,6 +945,19 @@ export class Grenades {
     const direction = end.clone().sub(start).multiplyScalar(1/length);
     this.holes.unshift({start:start.clone(), direction, length, life, left:life});
     if (this.holes.length > 16) this.holes.pop();
+  }
+
+  // Share one field across all clouds touched by a blast. No grid work
+  // for isolated explosions, no new GPU allocations after pool warm-up.
+  pressurePath(blast) {
+    if (blast.path) return blast.path;
+    const path = this.pathPool.pop() ?? new THREE.Data3DTexture(new Uint8Array(GRID**3),GRID,GRID,GRID);
+    path.minFilter = path.magFilter = THREE.LinearFilter;
+    path.format = THREE.RedFormat;
+    path.unpackAlignment = 1;
+    pressureField(blast.start,this.world.smokeObstacles,path.image.data);
+    path.needsUpdate = true;
+    return blast.path = path;
   }
 
   prepareSmoke(item, center) {
@@ -955,7 +987,10 @@ export class Grenades {
     this.controls.forEach((el,i) => el.classList.toggle('spent', !(mask & bits[i])));
     for (const list of [this.holes, this.blasts]) {
       for (let i = list.length - 1; i >= 0; i--) {
-        if ((list[i].left -= dt) <= 0) list.splice(i,1);
+        if ((list[i].left -= dt) <= 0) {
+          if (list[i].path) this.pathPool.push(list[i].path);
+          list.splice(i,1);
+        }
       }
     }
     // Register every detonation before drawing any smoke, regardless of
@@ -979,8 +1014,13 @@ export class Grenades {
       body.visible = phase < 0;
       item.own = own;
       effect.visible = phase > 0;
-      if (!phase) continue;
       body.position.fromArray(info, at + 1);
+      // A correction can cancel the throw or move the resting grenade.
+      if (item.pendingPath && (!phase || !item.origin.equals(body.position))) {
+        this.pathPool.push(item.pendingPath);
+        item.pendingPath = null;
+      }
+      if (!phase) continue;
       if (phase < 0) {
         const speed2 = info[base + info[0] * 9 + j];
         if (previous >= 0) {
@@ -1009,6 +1049,11 @@ export class Grenades {
             effect.position.copy(body.position);
             effect.position.y += 1.28;
             this.prepareSmoke(item, effect.position);
+          } else if (!kind && phase >= -3 - slot % 5 && !item.pendingPath &&
+                     this.items.some((c,k)=>k%2 && c?.phase>0 &&
+                       c.effect.position.distanceToSquared(body.position)<12*12)) {
+            item.origin = body.position.clone();
+            item.pendingPath = this.pressurePath({start:item.origin});
           }
           const settle = 1-Math.exp(-22*dt);
           body.rotation.x += (Math.PI/2 + Math.PI*Math.floor(body.rotation.x/Math.PI) - body.rotation.x)*settle;
@@ -1022,7 +1067,8 @@ export class Grenades {
       if (!kind) {
         if (first && age < .25) {
           this.fx.explode(effect.position);
-          this.cut(effect.position, effect.position, true, age);
+          this.cut(effect.position, effect.position, true, age, item.pendingPath);
+          item.pendingPath = null;
         }
         effect.material.uniforms.age.value = age;
         continue;
@@ -1065,6 +1111,7 @@ export class Grenades {
       const [front, second] = u.waves.value;
       const times = u.waveTimes.value;
       front.w = second.w = 0;
+      u.firstPath.value = u.secondPath.value = null;
       let closestEdge = 6, nextEdge = 6, floorEdge = 6;
       for (const h of this.blasts) {
         const elapsed = PRESSURE_LIFE-h.left;
@@ -1075,18 +1122,30 @@ export class Grenades {
         if (edge>=nextEdge) continue;
         const recovery = THREE.MathUtils.smoothstep(elapsed,.23,1.07);
         const flash = 1.8*(1-THREE.MathUtils.smoothstep(elapsed,0,.17));
-        floorEdge = Math.min(floorEdge,edge+radius*.45*recovery);
+        const path = this.pressurePath(h);
+        // Keep the ground shadow intact when the centre is sheltered.
+        const dx=Math.round((center.x-h.start.x)/PRESSURE_CELL);
+        const dy=Math.round((center.y-h.start.y)/PRESSURE_CELL);
+        const dz=Math.round((center.z-h.start.z)/PRESSURE_CELL);
+        const mid=(GRID-1)/2;
+        if (Math.max(Math.abs(dx),Math.abs(dy),Math.abs(dz))<=mid) {
+          const extra=path.image.data[mid+dx+GRID*(mid+dy+GRID*(mid+dz))]/32;
+          floorEdge = Math.min(floorEdge,edge+extra+radius*.45*recovery);
+        }
         const firstWave = edge<closestEdge;
         if (firstWave) {
           nextEdge = closestEdge;
           closestEdge = edge;
           second.copy(front);
+          u.secondPath.value = u.firstPath.value;
+          u.firstPath.value = path;
           times.y = times.x;
           times.w = times.z;
           times.x = recovery;
           times.z = flash;
         } else {
           nextEdge = edge;
+          u.secondPath.value = path;
           times.y = recovery;
           times.w = flash;
         }
