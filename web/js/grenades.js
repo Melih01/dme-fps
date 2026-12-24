@@ -1227,7 +1227,12 @@ export class Grenades {
       const texture = new THREE.DataTexture(shade.data,shade.side,shade.side,THREE.RedFormat);
       texture.minFilter = texture.magFilter = THREE.LinearFilter;
       texture.needsUpdate = true;
-      this.world.smokeShadows.ground.value = texture;
+      const shadows = this.world.smokeShadows;
+      shadows.ground.value = texture;
+      if (shadows.projected) {
+        shadows.projected.value = plumeMap;
+        shadows.grid.value = this.lamps.plumeGrid;
+      }
     }
     for (const kind of [0,1]) {
       const item = this.items[kind] = this.create(kind);
@@ -1452,7 +1457,7 @@ export class Grenades {
       }
       const u = effect.material.uniforms;
       if (!this.clouds.length && this.groundShade) {
-        let mutual=false;
+        let mutual=!!this.world.smokeShadows.projected;
         for (let k=slot+1;k<slots;k++) if (info[base+9*k+5]>0) { mutual=true; break; }
         this.groundShade.clear(mutual);
       }
@@ -1645,7 +1650,7 @@ export class Grenades {
       scale.value = this.clouds.length ? 1/SHADE_SPAN : 0;
       if (this.clouds.length) {
         this.groundShade.finish();
-        if (nShadows>1) this.lamps.plumeMap.needsUpdate = true;
+        if (this.groundShade.mutual) this.lamps.plumeMap.needsUpdate = true;
         ground.value.needsUpdate = true;
       }
     }

@@ -10,6 +10,7 @@
 <pre id="result">Running</pre>
 <script type="module">
 import * as THREE from 'three';
+import { World } from '../web/js/world.js';
 import { Grenades } from '../web/js/grenades.js';
 import { HEADER, STRIDE, TICK_HZ } from '../web/js/core.js';
 
@@ -471,8 +472,46 @@ function mutualShadow(mobile) {
   }
 }
 
+// Isolate the shadow of one plume on a vertical surface. No smoke
+// geometry or ground shading can contribute to this readback.
+function receiver(mobile) {
+  const scene=new THREE.Scene();
+  const world=new World(scene,renderer,mobile?0:1,mobile);
+  world.smokeLights=[];
+  world.smokeObstacles=[box([0,-.5,0],[15,.5,15])];
+  const panel=new THREE.Mesh(new THREE.BoxGeometry(6,4,.2),world.material('wall'));
+  panel.position.set(0,1.4,-.1);
+  scene.add(panel);
+  const touch=mobile ? {root:document.querySelector('#hud')} : null;
+  const grenades=new Grenades(scene,world,{glows:[{intensity:0,userData:{}}]},touch,{playAt(){}});
+  grenades.warmUp(camera);
+  grenades.reset();
+  const info=new Float32Array(HEADER+STRIDE+17);
+  info[0]=1;
+  function sample(tick,z) {
+    info.set([tick,.39*z,.08,z],HEADER+STRIDE+5);
+    grenades.update(info,0,1/TICK_HZ);
+    grenades.items[1].effect.visible=false;
+    renderer.render(scene,camera);
+    ctx.drawImage(renderer.domElement,0,0);
+    const pixels=ctx.getImageData(300,164,40,32).data;
+    let red=0;
+    for (let i=0;i<pixels.length;i+=4) red+=pixels[i];
+    return red/(40*32);
+  }
+  const clear=sample(0,0), shaded=sample(120,5), behind=sample(120,-5);
+  const restored=sample(840,5);
+  world.sun.intensity=0;
+  const ambient=sample(0,0), sheltered=sample(120,5);
+  if (clear-shaded<25 || shaded<30 || Math.abs(clear-behind)>1 ||
+      Math.abs(clear-restored)>1 || Math.abs(sheltered-ambient)>1) {
+    throw Error(JSON.stringify({mobile,clear,shaded,behind,restored,ambient,sheltered}));
+  }
+}
+
 try {
   for (const mobile of [true,false]) {
+    receiver(mobile);
     mutualShadow(mobile);
     for (const wall of [false,true]) {
       check(mobile,wall);

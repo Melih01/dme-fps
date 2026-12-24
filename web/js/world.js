@@ -327,6 +327,33 @@ function addSmokeShade(shader, shadows) {
       #include <opaque_fragment>`);
 }
 
+// Reuse the sun-space smoke projection on elevated receivers. Attenuate
+// only the key light before the material computes diffuse and specular.
+function addPlumeShade(shader, shadows) {
+  shader.uniforms.uPlumeMap = shadows.projected;
+  shader.uniforms.uPlumeGrid = shadows.grid;
+  shader.uniforms.uPlumes = {value:shadows.volumes};
+  const key = 'getDirectionalLightInfo( directionalLight, directLight );';
+  const lighting = THREE.ShaderChunk.lights_fragment_begin.replace(key, key + `
+    if (uPlumes[0].w>0. && dot(directLight.direction,mat3(viewMatrix)*uDaylight)>.999) {
+      vec3 point = cameraPosition - vViewPosition * mat3(viewMatrix);
+      vec2 uv = (point.xy-point.z*uDaylight.xy/uDaylight.z)*uPlumeGrid.xy+vec2(.5,uPlumeGrid.z);
+      vec4 depth = texture2D(uPlumeMap,uv);
+      float transmission = 1.;
+      for (int j=0;j<4;j++) {
+        if (uPlumes[j].w<=0.) break;
+        float along = dot(uPlumes[j].xyz-point,uDaylight);
+        transmission *= 1.-.86*depth.x*smoothstep(-.4,2.6,along);
+        depth = depth.yzwx;
+      }
+      directLight.color *= transmission;
+    }`);
+  shader.fragmentShader = `uniform sampler2D uPlumeMap;
+    uniform vec3 uPlumeGrid;
+    uniform vec4 uPlumes[4];
+    ` + shader.fragmentShader.replace('#include <lights_fragment_begin>',lighting);
+}
+
 function addHaze(shader, distant = false) {
   shader.uniforms.uDaylight = { value: sunRay };
   shader.fragmentShader = 'uniform vec3 uDaylight;\n' + shader.fragmentShader.replace(
@@ -351,6 +378,7 @@ function addSurfaceDetail(material, face, image, patch, shadows) {
   material.onBeforeCompile = shader => {
     addHaze(shader);
     if (patch) addSmokeShade(shader,shadows);
+    else addPlumeShade(shader,shadows);
     shader.uniforms.uDetail = asphaltUniform;
     if (face) {
       shader.uniforms.uFace = { value: image };
@@ -481,7 +509,8 @@ function surfaceMaterial(spec, mirror, fast, shadows) {
   material.onBeforeCompile = (shader) => {
     addHaze(shader);
     Object.assign(shader.uniforms, uniforms);
-    if (shadows) addSmokeShade(shader,shadows);
+    if (spec.wet) addSmokeShade(shader,shadows);
+    else addPlumeShade(shader,shadows);
     if (mirror) {
       shader.uniforms.uRoad = { value: mirror.buffer.texture };
       shader.uniforms.uProjection = { value: mirror.matrix };
@@ -669,6 +698,7 @@ export class World {
     this.sunDirection = sunRay.clone().negate();
     this.smokeShadows = {
       ground: {value:null}, scale: {value:0},
+      projected: {value:null}, grid: {value:new THREE.Vector3()},
       volumes: Array.from({length:4},()=>new THREE.Vector4(0,0,0,0)),
     };
     this.anisotropy = Math.min(port ? 2 : quality === 0 ? 1 : 4, renderer.capabilities.getMaxAnisotropy());
@@ -678,7 +708,7 @@ export class World {
 
   material(name) {
     if (!this.materials[name]) this.materials[name] = surfaceMaterial(MATERIALS[name], name === 'ground' && this.road,
-      this.quality === 0, name === 'ground' && this.smokeShadows);
+      this.quality === 0, this.smokeShadows);
     return this.materials[name];
   }
 
@@ -730,7 +760,7 @@ export class World {
           const mat = source.material;
           const fitting = name.endsWith('_fittings');
           const distant = ['crane', 'ship'].includes(name);
-          if (fitting) mat.onBeforeCompile = shader => addHaze(shader);
+          if (fitting) mat.onBeforeCompile = shader => { addHaze(shader); addPlumeShade(shader,this.smokeShadows); };
           if (distant) {
             // The haze above replaces the exponential fog, which was tuned for the yard itself.
             mat.fog = false;
@@ -834,15 +864,17 @@ export class World {
     }
     if (hardware.length) {
       const trim = new THREE.Mesh(mergeGeometries(hardware), new THREE.MeshLambertMaterial({color: 0x554940}));
+      trim.material.onBeforeCompile = shader => { addHaze(shader); addPlumeShade(shader,this.smokeShadows); };
       trim.receiveShadow = true;
       this.scene.add(trim);
     }
     for (const [map, parts] of batches) {
       const material = new THREE.MeshLambertMaterial({ map, vertexColors: true });
-      material.onBeforeCompile = shader => addHaze(shader);
+      material.onBeforeCompile = shader => { addHaze(shader); addPlumeShade(shader,this.smokeShadows); };
       if (map === panels.get('deck') || map === panels.get('ramp')) {
         material.onBeforeCompile = shader => {
           addHaze(shader);
+          addPlumeShade(shader,this.smokeShadows);
           shader.uniforms.uGrain = asphaltUniform;
           shader.vertexShader = 'varying vec2 plateUV;\n' + shader.vertexShader.replace(
             '#include <begin_vertex>', '#include <begin_vertex>\nplateUV = position.xz;');
