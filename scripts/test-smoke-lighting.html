@@ -191,6 +191,34 @@ function check(mobile, wall, slit=null) {
     info[HEADER+18]=0;
     render(0,0,0);
     if (grenades.holes.length) throw Error('rejected shot left a wake');
+    // Sweep the rifle across the cloud at six ticks per shot. The fifth
+    // round must not erase the first channel before it rolls shut.
+    shoot(9);
+    render(0,0,1);
+    const first=grenades.holes[0];
+    for (let i=1;i<=4;i++) {
+      render(0,0,5);
+      shoot(9);
+      info[ray]=info[HEADER+19]=1.8+.3*i;
+      render(0,0,1);
+    }
+    const burst=patch();
+    grenades.holes.splice(0,4);
+    info[HEADER+18]=first.shot;
+    info.set([0,1.4,-6],HEADER+19);
+    info.set([0,1.4,9,first.tick],ray);
+    render(0,0,0);
+    const alone=patch();
+    let changed=0, lost=0;
+    for (let i=0;i<alone.length;i+=4) {
+      if (Math.abs(alone[i]-before[i])>4) changed++;
+      if (Math.abs(alone[i]-burst[i])>4) lost++;
+    }
+    if (changed<40 || lost>changed*.1) {
+      throw Error(JSON.stringify({mobile,changed,lost}));
+    }
+    info[HEADER+18]=0;
+    render(0,0,0);
     // Different local and remote muzzle poses must give the same smoke
     // lighting at the same tick. Delay one observation by three ticks.
     glows[0].userData.shot=glows[5].userData.shot=true;

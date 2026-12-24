@@ -8,6 +8,9 @@ const bits = [64, 128];
 // Shared with PRESSURE_TICKS in skirmish/src/grenades.rs.
 const PRESSURE_LIFE = 203 / TICK_HZ;
 const WAKE_LIFE = .62;
+// Keep the shader and the shared shot history in sync. Two rifles can
+// leave fourteen overlapping wakes before the earliest ones close.
+const MAX_WAKES = 16;
 let field;
 
 // Periodic cellular noise. Splat the nearest puffs into a tile once at
@@ -98,10 +101,10 @@ function volume(mobile, shadows, lamps, flashCount) {
       heads: { value: Array.from({length:4}, () => new V()) },
       seed: { value: new V() }, drift: { value: new THREE.Vector4(0,0,0,0) },
       waves: { value: [new THREE.Vector4(0,0,0,0),new THREE.Vector4(0,0,0,0)] },
-      cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
-      tracks: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
+      cuts: { value: Array.from({length: MAX_WAKES}, () => new THREE.Vector4()) },
+      tracks: { value: Array.from({length: MAX_WAKES}, () => new THREE.Vector4()) },
     },
-    defines: { FLASH_COUNT: flashCount, PRESSURE_SPAN: (GRID*PRESSURE_CELL).toFixed(2), CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
+    defines: { MAX_WAKES, FLASH_COUNT: flashCount, PRESSURE_SPAN: (GRID*PRESSURE_CELL).toFixed(2), CELL_UV: (1/GRID).toFixed(8), EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
       varying vec3 local;
       uniform vec4 growth;
@@ -288,9 +291,9 @@ function volume(mobile, shadows, lamps, flashCount) {
       uniform vec4 drift, outlet, motion, current;
       uniform vec2 passage;
       uniform vec3 coarseOffset, fineOffset;
-      uniform vec4 cuts[4], waves[2], waveTimes;
+      uniform vec4 cuts[MAX_WAKES], waves[2], waveTimes;
       uniform vec3 seed, heads[4];
-      uniform vec4 tracks[4];
+      uniform vec4 tracks[MAX_WAKES];
       const float tracerSpeed = ${TRACER_SPEED.toFixed(1)};
       const float lead = ${TRACER_LENGTH.toFixed(1)};
       const float lifetime = ${WAKE_LIFE.toFixed(3)};
@@ -463,7 +466,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         // displacement so that overlapping bursts never add light or rims.
         float channel = 1., curl = 0., spark = 0.;
         vec3 entrained = vec3(0.);
-        for(int i=0;i<4;i++){
+        for(int i=0;i<MAX_WAKES;i++){
           if (cuts[i].w<=0.) break;
           vec3 a = local-cuts[i].xyz;
           vec3 dir = tracks[i].xyz;
@@ -1221,7 +1224,7 @@ export class Grenades {
     }
     if (changed) {
       this.holes.sort((a,b)=>b.tick-a.tick || a.slot-b.slot);
-      if (this.holes.length>16) this.holes.length=16;
+      if (this.holes.length>MAX_WAKES) this.holes.length=MAX_WAKES;
     }
   }
 
@@ -1538,7 +1541,7 @@ export class Grenades {
                             u.motion.value.w,front.w ? u : null,channel);
       let count = 0;
       for (const h of this.holes) {
-        if (count === 4) break;
+        if (count === MAX_WAKES) break;
         if (h.length<.001) continue;
         const elapsed = (info[1]-h.tick+1)/TICK_HZ;
         if (elapsed>age || elapsed<=0) continue;
@@ -1546,11 +1549,14 @@ export class Grenades {
         const x=center.x-a.x, y=center.y-a.y, z=center.z-a.z;
         const along = Math.max(0,Math.min(x*d.x+y*d.y+z*d.z,h.length));
         if ((x-d.x*along)**2+(y-d.y*along)**2+(z-d.z*along)**2>30) continue;
-        if (along-5>TRACER_LENGTH+TRACER_SPEED*elapsed) continue;
+        // A long shot can outlive its passage through this cloud. Only
+        // submit while the moving wake overlaps its conservative bounds.
+        const tip = TRACER_LENGTH + TRACER_SPEED*elapsed;
+        if (along-6>tip || (elapsed>=WAKE_LIFE && along+6<tip-TRACER_SPEED*WAKE_LIFE)) continue;
         u.cuts.value[count].set(-x,-y,-z,elapsed);
         u.tracks.value[count++].set(d.x,d.y,d.z,h.length);
       }
-      while (count < 4) u.cuts.value[count++].w = 0;
+      while (count < MAX_WAKES) u.cuts.value[count++].w = 0;
     }
     if (this.groundShade) {
       const {ground,scale} = this.world.smokeShadows;
