@@ -85,6 +85,8 @@ function volume(mobile, shadows, lamps, flashCount) {
       coarseOffset: { value: new V() }, fineOffset: { value: new V() },
       motion: { value: new THREE.Vector4(.47,.36,.17,.93) },
       lampMap: { value: lamps.map }, lampOrigin: { value: lamps.origin }, lampScale: { value: lamps.scale },
+      sunDepth: { value: lamps.sunDepth }, sunGrid: { value: lamps.sunGrid },
+      center: { value: new V() },
       fillMap: { value: fill }, sunDir: { value: new V() },
       firstPath: { value: null }, secondPath: { value: null },
       waveTimes: { value: new THREE.Vector4() },
@@ -272,6 +274,8 @@ function volume(mobile, shadows, lamps, flashCount) {
       varying float sunlight;
       varying vec3 lampLight;
       uniform sampler3D noiseMap, fillMap, firstPath, secondPath;
+      uniform highp sampler2D sunDepth;
+      uniform vec3 sunGrid, center;
       uniform float age;
       uniform vec3 sunDir;
       uniform vec4 drift, outlet, motion, current;
@@ -283,6 +287,27 @@ function volume(mobile, shadows, lamps, flashCount) {
       const float lead = ${TRACER_LENGTH.toFixed(1)};
       const float lifetime = ${WAKE_LIFE.toFixed(3)};
 
+      // Keep small shafts anchored in world space. Only resolve partial
+      // shadow cells. Filter four visibility comparisons, never depth.
+      float directSun(float coarse) {
+        if (coarse<=0. || coarse>=1. || sunGrid.z==0.) return coarse;
+        vec3 world = local+center;
+        vec2 p = (world.xy-world.z*sunDir.xy/sunDir.z)*sunGrid.z-sunGrid.xy;
+        ivec2 cell = ivec2(floor(p));
+        if (any(lessThan(cell,ivec2(0))) || any(greaterThanEqual(cell+1,textureSize(sunDepth,0)))) return coarse;
+        vec4 depths = vec4(texelFetch(sunDepth,cell,0).r,
+                           texelFetch(sunDepth,cell+ivec2(1,0),0).r,
+                           texelFetch(sunDepth,cell+ivec2(0,1),0).r,
+                           texelFetch(sunDepth,cell+ivec2(1,1),0).r);
+        vec4 light = step(depths,vec4(world.z+.08));
+        vec2 row = mix(light.xz,light.yw,fract(p.x));
+        // Across the sun ray, adjacent slices can land on opposite
+        // sides of a blocker. Broaden the filter across this footprint
+        // while retaining fine shafts when looking along the beam.
+        float aligned = smoothstep(.96,.999,abs(sunAngle));
+        float weight = (.16+.58*aligned)*smoothstep(0.,.12,min(coarse,1.-coarse));
+        return mix(coarse,mix(row.x,row.y,fract(p.y)),weight);
+      }
       // A low skirt feeds several rolling heads. Their relative heights
       // change as the impulse dies and the central column overtakes them.
       float plume(vec3 q) {
@@ -572,7 +597,8 @@ function volume(mobile, shadows, lamps, flashCount) {
         float hollow = smoothstep(.015,.27,shade-cloud+.09*(.68-a0.a));
         float occlusion = hollow*(.65-.37*low)*(.95-.52*transmission)
                         * (1.-.67*growth.z)*(1.-min(exposed,1.));
-        float lit = field.g * sunlight;
+        float direct = directSun(field.g);
+        float lit = direct * sunlight;
         float sun = lit * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
         float frontLit = smoothstep(-.15,.92,-sunAngle);
         float fill = (.24+.76*broad)*(.64+.36*frontLit);
@@ -581,9 +607,9 @@ function volume(mobile, shadows, lamps, flashCount) {
         float roof = plume(deformed+vec3(0.,.37,0.)) + (.68-a0.a)*.52;
         float ambient = smoothstep(.36,.85,roof+.53*erosion)-.5;
         float sky = clamp(.35+.41*q.y+.13*r+folds*1.14
-                        + (1.-field.g)*(ambient*.36-.048),0.,1.)*(.22+.78*field.b);
+                        + (1.-direct)*(ambient*.36-.048),0.,1.)*(.22+.78*field.b);
         // Multiple scattering in shade and reflected light off the yard.
-        float bounce = (1.-field.g)*(.4+.6*field.b) * (.64-.33*q.y);
+        float bounce = (1.-direct)*(.4+.6*field.b) * (.64-.33*q.y);
         float pocket = clamp(.41+.59*transmission+folds*.81,.2,1.);
         // Sunlit aerosol spills warm light into the adjacent shadow.
         // Exposed rolls pick up more of it than the cavities beneath them.
@@ -599,10 +625,10 @@ function volume(mobile, shadows, lamps, flashCount) {
                    + vec3(.237,.119,.048)*spill
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
-                   + vec3(.05,.028,.012)*field.g*sky;
+                   + vec3(.05,.028,.012)*direct*sky;
         // Cool sky fills the exposed shoulders in shade. Keep the warm
         // bounce at ground level, and preserve enclosed interiors.
-        float skylit = (1.-field.g)*field.b;
+        float skylit = (1.-direct)*field.b;
         color += skylit*(vec3(-.003,.002,.004) + (sky-.42)*vec3(.019,.030,.045));
         color = max(vec3(0.),color);
         // Forward scattering peaks on sunlit, optically thin folds.
@@ -1006,7 +1032,16 @@ export class Grenades {
   }
 
   warmUp(camera) {
-    this.sunlight = sunVisibility(this.world.smokeObstacles,this.world.sunDirection);
+    this.sunlight = sunVisibility(this.world.smokeObstacles,this.world.sunDirection,16);
+    const projection = this.sunlight.projection;
+    const sunGrid = new V();
+    let sunDepth = null;
+    if (projection) {
+      const {depth,width,height,left,bottom,scale}=projection;
+      sunDepth = new THREE.DataTexture(depth,width,height,THREE.RedFormat,THREE.FloatType);
+      sunDepth.needsUpdate = true;
+      sunGrid.set(left,bottom,scale);
+    }
     const bounce = this.world.smokeMaterials && {
       materials:this.world.smokeMaterials, sun:this.world.sunDirection, sunlight:this.sunlight
     };
@@ -1015,7 +1050,7 @@ export class Grenades {
     map.minFilter = map.magFilter = THREE.LinearFilter;
     map.unpackAlignment = 1;
     map.needsUpdate = true;
-    this.lamps = {map, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
+    this.lamps = {map, sunDepth, sunGrid, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
                   scale:new V(1/(nx*cell),1/(ny*cell),1/(nz*cell))};
     if (this.world.smokeShadows.ground) {
       const shade = this.groundShade = new GroundShade(this.sunlight,this.world.sunDirection);
@@ -1119,6 +1154,7 @@ export class Grenades {
     if (item.origin?.equals(center)) return;
     const u = item.effect.material.uniforms;
     item.origin = center.clone();
+    u.center.value.copy(center);
     u.seed.value.copy(center).multiplyScalar(.057);
     u.sunDir.value.copy(this.world.sunDirection).negate();
     smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data, u.outlet.value);

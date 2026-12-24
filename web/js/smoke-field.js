@@ -69,10 +69,9 @@ function propagate(source) {
 // Project the static level onto the XY plane along the sun
 // rays. Keeping the sunward intersection per texel includes distant walls
 // without tracing from every voxel of every grenade.
-export function sunVisibility(obstacles, sun) {
+export function sunVisibility(obstacles, sun, scale=8) {
   // The fixed port sun points toward positive Z. Only the slope is needed.
   const sx=sun.x/sun.z, sy=sun.y/sun.z;
-  const scale=8;
   const planes=[];
   let left=Infinity, right=-Infinity, bottom=Infinity, top=-Infinity;
   for (const {p,h,q,m} of obstacles) {
@@ -126,7 +125,7 @@ export function sunVisibility(obstacles, sun) {
   function row(i,z,fx) {
     return visible(i-1,z)*(.5-fx)+visible(i,z)+visible(i+1,z)*(.5+fx);
   }
-  return (x,y,z,volume=false) => {
+  const sample = (x,y,z,volume=false) => {
     const px=(x-sx*z)*scale, py=(y-sy*z)*scale;
     const u=Math.round(px), v=Math.round(py);
     if (u<left || u>right || v<bottom || v>top) return 255;
@@ -136,6 +135,8 @@ export function sunVisibility(obstacles, sun) {
     z+=.08;
     return Math.round(63.75*(row(i-width,z,fx)*(.5-fy)+row(i,z,fx)+row(i+width,z,fx)*(.5+fy)));
   };
+  sample.projection={depth,width,height:top-bottom+1,left,bottom,scale};
+  return sample;
 }
 
 // Integrate diffuse sky down through successive horizontal layers. The
