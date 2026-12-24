@@ -1,5 +1,5 @@
 // Local smoke grid. Only built on ignition, never per frame. R holds the
-// distance travelled around cover, G sunlight, B sky access and A lamp glow.
+// distance travelled around cover, G sunlight, B sky access and A indirect sunlight and lamps.
 const N = 33, H = 16, ROW = N * N, COUNT = ROW * N;
 const CELL = .32;
 export const GRID = N;
@@ -124,6 +124,56 @@ export function sunVisibility(obstacles, sun) {
   };
 }
 
+// Integrate diffuse sky down through successive horizontal layers. The
+// stencil widens the penumbra with distance below an overhang and also
+// shades smoke beside tall cover. Keep unreachable air in the lighting
+// calculation, independently of the gas propagation limit.
+const skylight = new Uint8Array(COUNT);
+function diffuseSky() {
+  for (let y=N-1;y>=0;y--) for (let z=0;z<N;z++) {
+    const base=z*ROW+y*N;
+    for (let x=0;x<N;x++) {
+      const i=base+x;
+      if (solid[i]) { skylight[i]=0; continue; }
+      if (y===N-1) { skylight[i]=255; continue; }
+      const j=i+N;
+      const side=(x ? skylight[j-1] : 255)+(x<N-1 ? skylight[j+1] : 255)
+                +(z ? skylight[j-ROW] : 255)+(z<N-1 ? skylight[j+ROW] : 255);
+      // A small indirect component keeps deep recesses above code 1
+      // (reserved for solids in the packed field).
+      skylight[i]=Math.round(12+.953*(.5*skylight[j]+.125*side));
+    }
+  }
+}
+
+// Spread warm irradiance from lit surfaces and sunlit aerosol. A pair
+// of exponential sweeps per axis approximates diffuse transport without
+// a new sample in the draw loop. Solid and unreachable cells stop a sweep.
+const warmth = new Uint8Array(COUNT);
+function indirectSun(data) {
+  for (let i=0;i<COUNT;i++) {
+    if (!data[4*i+1]) { warmth[i]=0; continue; }
+    warmth[i]=solid[i-N] || solid[i-1] || solid[i+1] || solid[i-ROW] ||
+      solid[i+ROW] || solid[i+N] ? 255 : 90;
+  }
+  // propagate() leaves the outermost layer unreachable on every
+  // axis. Its zero warmth separates rows and planes during each sweep.
+  for (const stride of [1,N,ROW]) {
+    for (let i=stride;i<COUNT;i++) {
+      if (data[i*4]===255) continue;
+      warmth[i]=(warmth[i]*3+warmth[i-stride]*5+4)>>3;
+    }
+    for (let i=COUNT-stride-1;i>=0;i--) {
+      if (data[i*4]===255) continue;
+      warmth[i]=(warmth[i]*3+warmth[i+stride]*5+4)>>3;
+    }
+  }
+  for (let i=0;i<COUNT;i++) {
+    const at=i*4;
+    if (!data[at+1] && data[at+2]>1) data[at+3]=Math.min(255,data[at+3]+Math.max(0,warmth[i]-5)*2);
+  }
+}
+
 export function smokeField(center, obstacles, sunlight, data, lights=[]) {
   solid.fill(0);
 
@@ -171,10 +221,11 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     if (!solid[i] && d<nearest) { nearest=d; source=i; }
   }
   // Reserve sky code 1 for solid voxels. Unreachable air stays 0 and
-  // reachable sky starts at 47. Flash rays read unfiltered texels.
+  // reachable sky starts at 12. Flash rays read unfiltered texels.
   for (let i=0;i<COUNT;i++) if (solid[i]) data[4*i+2]=1;
   if (source<0) return;
   propagate(source);
+  diffuseSky();
   const startX=source%N, startY=Math.floor(source/N)%N, startZ=Math.floor(source/ROW);
   for (let i=0;i<COUNT;i++) {
     if (arrival[i]===Infinity) continue;
@@ -186,13 +237,7 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     if (travel>5.9) continue;
     const wx=ox+x*CELL, wy=oy+y*CELL, wz=oz+z*CELL;
     data[offset+1]=sunlight(wx,wy,wz);
-    data[offset+2]=255;
-    for (let k=1;y+k<N;k++) {
-      if (solid[i+k*N]) {
-        data[offset+2]=Math.min(255,35+12*k);
-        break;
-      }
-    }
+    data[offset+2]=skylight[i];
     // Lamp falloff is low frequency. Reuse visibility for a 2x2x2 block
     // until the next ignition; keep sun and skylight at full resolution.
     const key=(x>>1)+17*(y>>1)+289*(z>>1);
@@ -216,4 +261,5 @@ export function smokeField(center, obstacles, sunlight, data, lights=[]) {
     }
     data[offset+3]=lampCache[key];
   }
+  indirectSun(data);
 }

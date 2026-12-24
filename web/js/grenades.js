@@ -273,7 +273,12 @@ function volume(mobile) {
         float roll = .16 + .16*(1.-lift);
         vec3 deformed = q + eddy*.19 + (a1.rgb-.5)*.175
                       + (flow-parcel)*vec3(.21,.30,.21)*roll;
-        float edge = plume(deformed,rise) + (.68-cloud)*.94 + fade*(.91-.7*f);
+        // Along the floor the low sheet feeds the rising curls. Suppress
+        // isolated high-frequency puffs where the sheet thins out.
+        float ground = 1.-smoothstep(-1.16,-.57,local.y);
+        float edge = plume(deformed,rise) + (.68-cloud)*.94;
+        vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(1.03,1.68,1.04);
+        edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.77) + fade*(.91-.7*f);
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
         density *= 1.-smoothstep(.89,1.02,r);
         // Momentum is lost at a turn. A second, slower front fills the
@@ -310,7 +315,7 @@ function volume(mobile) {
           exposed = max(exposed,rim*max(0.,-dot(fromAxis,sunDir))/max(radius,.001));
           flash += .095*smoothstep(.5,.56,radius)*(1.-smoothstep(.76,1.7,d));
         }
-        density *= smoothstep(-1.38,-.91,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade);
+        density *= smoothstep(-1.39,-1.04,local.y + (f-.67)*.11) * smoothstep(0.,.14,age) * (1.-fade);
         // Estimate self-shadowing from the actual lobes along the sun ray.
         // A bump which protrudes beyond the next fold catches direct light.
         float shade = texture(noiseMap,uv + sunDir*.068).a;
@@ -321,11 +326,16 @@ function volume(mobile) {
         transmission = mix(transmission,1.,min(exposed,1.));
         float folds = (a1.a-shade)*.38 + (f-.67)*.22 + (a0.a-.67)*.22;
         float sun = field.g * clamp(.19+.77*transmission + folds*.83 + .15*q.y,0.,1.);
-        float sky = clamp(.35+.41*q.y+.13*r+folds*1.54,0.,1.)*(.22+.78*field.b);
+        // Broad overhead occlusion follows the moving heads, independently
+        // of the directional sunlight that grazes their fine detail.
+        float roof = plume(deformed+vec3(0.,.37,0.),rise) + (.68-a0.a)*.52;
+        float ambient = smoothstep(.36,.85,roof)-.5;
+        float sky = clamp(.35+.41*q.y+.13*r+folds*1.14
+                        + (1.-field.g)*(ambient*.36-.048),0.,1.)*(.22+.78*field.b);
         // Multiple scattering in shade and reflected light off the yard.
         float bounce = (1.-field.g)*(.4+.6*field.b) * (.64-.33*q.y);
         float pocket = clamp(.41+.59*transmission+folds*.81,.2,1.);
-        vec3 color = mix(vec3(.005,.009,.017),vec3(.061,.096,.162),sky)*(.54+.46*pocket)
+        vec3 color = mix(vec3(.005,.009,.017),vec3(.058,.103,.176),sky)*(.54+.46*pocket)
                    + vec3(.637,.405,.19)*sun*sun + vec3(.064,.035,.013)*field.a
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.05,.028,.012)*field.g*sky;

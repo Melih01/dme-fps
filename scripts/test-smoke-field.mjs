@@ -45,6 +45,22 @@ assert.equal(data[at(0,0,0)+2],255);
 smokeField(center,[roof],sunVisibility([roof],sun),data,[lamp]);
 assert.equal(data[at(0,0,0)+3],0);
 assert.ok(data[at(0,0,0)+2]<255);
+// Below the same slab, the sides see more sky than the middle.
+// Moving out from under the edge must not jump directly to full sky.
+const skyAt=x=>data[at(x,0,0)+2];
+assert.ok(skyAt(0)>1 && skyAt(0)<skyAt(5));
+assert.ok(skyAt(5)<skyAt(7) && skyAt(7)<skyAt(11));
+assert.equal(skyAt(-5),skyAt(5));
+assert.equal(skyAt(11),255);
+// A patch of sun warms nearby shade, falls off with distance, and
+// cannot pass straight through a panel even when smoke flows around it.
+const patch=(x)=>x>.5 ? 255 : 0;
+smokeField(center,[],patch,data);
+assert.ok(data[at(1,0,0)+3]>data[at(-1,0,0)+3]);
+assert.ok(data[at(-1,0,0)+3]>data[at(-8,0,0)+3]);
+smokeField(center,[box([.32,0,0],[.1,9,1.6])],patch,data);
+assert.equal(data[at(2,0,0)+1],255);
+assert.equal(data[at(0,0,0)+3],0);
 const rotation=[0,Math.sin(.42),0,Math.cos(.42)];
 const rotated=sunVisibility([box([3.9,3,10],[1,3,.16],rotation)],sun);
 assert.equal(rotated(0,0,0),0);
