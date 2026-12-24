@@ -122,12 +122,13 @@ export class Effects {
   }
 
   /// Short-lived light flash (muzzle flash, impact).
-  flash(at, intensity, decay = 60) {
+  flash(at, intensity, decay = 60, muzzle = false) {
     const light = this.glows[this.nextGlow];
     this.nextGlow = (this.nextGlow + 1) % this.glows.length;
     light.position.copy(at);
     light.intensity = intensity;
     light.userData.fadeRate = decay;
+    light.userData.muzzle = muzzle;
   }
 
   tracer(from, to) {

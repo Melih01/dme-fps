@@ -40,13 +40,14 @@ function check(mobile, wall) {
   const grenades = new Grenades(scene,world,{glows},touch,{});
   grenades.warmUp(camera);
   grenades.reset();
-  const info = new Float32Array(HEADER+STRIDE+13);
+  const info = new Float32Array(HEADER+STRIDE+17);
   info[0]=1;
   info.set([2*TICK_HZ,0,.08,0],HEADER+STRIDE+5);
   // Keep age fixed to isolate flash scattering from the moving density.
   function render(left,right,ticks=1) {
     glows[0].intensity=left;
     glows[5].intensity=right;
+    info[1]+=ticks;
     grenades.update(info,0,ticks/TICK_HZ);
     renderer.render(scene,camera);
     ctx.drawImage(renderer.domElement,0,0);
@@ -73,7 +74,13 @@ function check(mobile, wall) {
     // a narrow sightline without wiping out the surrounding smoke.
     const patch=()=>ctx.getImageData(294,154,52,52).data;
     const before=patch();
-    grenades.cut(camera.position,new THREE.Vector3(0,1.4,-6));
+    const ray=info.length-6;
+    function shoot(z) {
+      info[HEADER+18]++;
+      info.set([0,1.4,-6],HEADER+19);
+      info.set([0,1.4,z,info[1]+1],ray);
+    }
+    shoot(camera.position.z);
     render(0,0,2);
     const lit=patch();
     render(0,0,3);
@@ -93,7 +100,7 @@ function check(mobile, wall) {
     }
     // The 7 m tracer starts well outside this cloud. Its head travels
     // another 4.33 m per tick, reaching the far face within five ticks.
-    grenades.cut(new THREE.Vector3(0,1.4,20),new THREE.Vector3(0,1.4,-6));
+    shoot(20);
     render(0,0,1);
     const early=patch();
     render(0,0,4);
@@ -102,9 +109,31 @@ function check(mobile, wall) {
     if (Math.abs(early[mid]-before[mid])>1 || through[mid]>before[mid]*.2) {
       throw Error(JSON.stringify({mobile,before:before[mid],early:early[mid],through:through[mid]}));
     }
+    // A replay adjusts the existing ray without creating another wake.
+    info[ray]=1;
+    render(0,0,0);
+    if (grenades.holes.length!==1 || grenades.holes[0].start.x!==1) throw Error('stale corrected ray');
+    info[HEADER+18]=0;
+    render(0,0,0);
+    if (grenades.holes.length) throw Error('rejected shot left a wake');
+    // Different local and remote muzzle poses must give the same smoke
+    // lighting at the same tick. Delay one observation by three ticks.
+    glows[0].userData.muzzle=glows[5].userData.muzzle=true;
+    shoot(3.55);
+    render(5,0,4);
+    const localFrame=patch();
+    grenades.holes.length=0;
+    render(0,7,0);
+    const remoteFrame=patch();
+    const source=grenades.clouds[0].material.uniforms.flashes.value[0];
+    if (Math.abs(source.w-.091*4)>.001 || Math.abs(source.z-2.99)>.01 ||
+        localFrame.some((pixel,i)=>Math.abs(pixel-remoteFrame[i])>1)) {
+      throw Error(JSON.stringify({mobile,source}));
+    }
+    glows[0].userData.muzzle=glows[5].userData.muzzle=false;
     render(0,0,42);
     const origin=new THREE.Vector3(0,.08,0);
-    grenades.cut(origin,origin,true);
+    grenades.blast(origin);
     const flash=render(0,0,2)[2];
     const open=render(0,0,16)[2];
     const held=render(0,0,78)[2];

@@ -1032,18 +1032,50 @@ export class Grenades {
     return { body, effect, phase: 0 };
   }
 
-  cut(start, end, blast = false, age = 0, path = null) {
-    if (!blast && !this.items.some((item,i) => i % 2 && item?.phase > 0)) return;
-    if (blast) {
-      this.blasts.unshift({start: start.clone(), left: PRESSURE_LIFE-age, path});
-      return;
+  blast(start, age = 0, path = null) {
+    this.blasts.unshift({start: start.clone(), left: PRESSURE_LIFE-age, path});
+  }
+
+  // A first-person weapon and a remote avatar have different muzzle poses.
+  // Drive the smoke from the actual hit ray, including corrected predictions.
+  syncShots(info, rays) {
+    const now = info[1];
+    let changed = false;
+    for (let i=this.holes.length-1;i>=0;i--) {
+      const h = this.holes[i];
+      const expired = (now-h.tick+1)/TICK_HZ >= h.life;
+      if (h.tick>now || expired || h.shot>info[HEADER+h.slot*STRIDE+18]) this.holes.splice(i,1);
     }
-    const length = start.distanceTo(end);
-    if (length<.001) return;
-    const life = WAKE_LIFE + Math.max(0,length-TRACER_LENGTH)/TRACER_SPEED;
-    const direction = end.clone().sub(start).multiplyScalar(1/length);
-    this.holes.unshift({start:start.clone(), direction, length, life, left:life});
-    if (this.holes.length > 16) this.holes.pop();
+    for (let slot=0;slot<info[0];slot++) {
+      const at = HEADER+slot*STRIDE;
+      const ray = rays+4*slot;
+      const shot = info[at+18], tick = info[ray+3];
+      if (!shot || !tick || tick>now) continue;
+      const elapsed = (now-tick+1)/TICK_HZ;
+      // Reject old shots before allocating a record, including short rays.
+      const length = Math.hypot(info[at+19]-info[ray],info[at+20]-info[ray+1],info[at+21]-info[ray+2]);
+      const life = WAKE_LIFE + Math.max(0,length-TRACER_LENGTH)/TRACER_SPEED;
+      if (elapsed>=life) continue;
+      let h = this.holes.find(item=>item.slot===slot && item.shot===shot);
+      if (!h) {
+        h = {slot,shot,start:new V(),direction:new V(),muzzle:new V()};
+        this.holes.push(h);
+        changed = true;
+      }
+      if (tick!==h.tick) changed = true;
+      h.tick = tick;
+      h.start.fromArray(info,ray);
+      h.direction.fromArray(info,at+19).sub(h.start);
+      h.length = length;
+      h.direction.multiplyScalar(1/(length || 1));
+      h.life = life;
+      // Keep the flash on the visible side of nearby cover.
+      h.muzzle.copy(h.start).addScaledVector(h.direction,Math.min(.56,h.length*.7));
+    }
+    if (changed) {
+      this.holes.sort((a,b)=>b.tick-a.tick || a.slot-b.slot);
+      if (this.holes.length>16) this.holes.length=16;
+    }
   }
 
   // Share one field across all clouds touched by a blast. No grid work
@@ -1081,7 +1113,8 @@ export class Grenades {
     // Solo practice has extra projectile records, all owned by the local player.
     // The last pair per player is the authoritative frag/smoke countdown.
     const timers = info.length - 2 * info[0];
-    const slots = (timers - base) / 11;
+    const rays = timers - 4 * info[0];
+    const slots = (rays - base) / 11;
     const practice = info[0] === 1 && slots > 1;
     let thrown = (this.previousMask ?? 0) & ~mask;
     this.previousMask = mask;
@@ -1099,14 +1132,14 @@ export class Grenades {
         el.removeAttribute('data-refill');
       }
     });
-    for (const list of [this.holes, this.blasts]) {
-      for (let i = list.length - 1; i >= 0; i--) {
-        if ((list[i].left -= dt) <= 0) {
-          if (list[i].path) this.pathPool.push(list[i].path);
-          list.splice(i,1);
-        }
+    for (let i=this.blasts.length-1;i>=0;i--) {
+      const blast = this.blasts[i];
+      if ((blast.left-=dt)<=0) {
+        if (blast.path) this.pathPool.push(blast.path);
+        this.blasts.splice(i,1);
       }
     }
+    this.syncShots(info,rays);
     // Register every detonation before drawing any smoke, regardless of
     // player slot. The item indices still match the simulation's velocity array.
     this.clouds.length = 0;
@@ -1185,7 +1218,7 @@ export class Grenades {
       if (!kind) {
         if (first && age < .25) {
           this.fx.explode(effect.position);
-          this.cut(effect.position, effect.position, true, age, item.pendingPath);
+          this.blast(effect.position, age, item.pendingPath);
           item.pendingPath = null;
         }
         effect.material.uniforms.age.value = age;
@@ -1242,8 +1275,16 @@ export class Grenades {
       // is already carried by the pressure waves.
       const flashes = u.flashes.value;
       let active = 0;
+      for (const h of this.holes) {
+        if (active===flashes.length) break;
+        const energy = 7-(info[1]-h.tick);
+        const p = h.muzzle;
+        if (energy<=0 || p.distanceToSquared(center)>64) continue;
+        flashes[active++].set(p.x-center.x,p.y-center.y,p.z-center.z,.091*energy);
+      }
       for (const light of this.fx.glows) {
-        if (light.intensity<=0 || light.userData.fadeRate!==60) continue;
+        if (active===flashes.length) break;
+        if (light.userData.muzzle || light.intensity<=0 || light.userData.fadeRate!==60) continue;
         const p = light.position;
         if (p.distanceToSquared(center)>64) continue;
         flashes[active++].set(p.x-center.x,p.y-center.y,p.z-center.z,.091*light.intensity);
@@ -1334,7 +1375,8 @@ export class Grenades {
       let count = 0;
       for (const h of this.holes) {
         if (count === 4) break;
-        const elapsed = h.life-h.left;
+        if (h.length<.001) continue;
+        const elapsed = (info[1]-h.tick+1)/TICK_HZ;
         if (elapsed>age+dt || elapsed<=0) continue;
         const a = h.start, d = h.direction;
         const x=center.x-a.x, y=center.y-a.y, z=center.z-a.z;

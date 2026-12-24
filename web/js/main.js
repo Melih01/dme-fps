@@ -582,7 +582,7 @@ function events(info, players, local) {
       if (slot === local) {
         weapon.fire();
         start = weapon.muzzlePosition(camera);
-        fx.flash(start, 5);
+        fx.flash(start, 5, 60, true);
         sfx.play(pistol ? 'pistol' : 'rifle', -5, 0.96 + Math.random() * 0.08);
         const kick = (pistol ? 1.4 : 1) * lerp(1, 0.6, weapon.aim);
         punchVelocity.x += (Math.random() - 0.5) * kick;
@@ -591,11 +591,10 @@ function events(info, players, local) {
         const avatar = avatars.get(slot);
         start = avatar ? avatar.muzzlePosition() : body.clone().add(tmp.a.set(0, EYE, 0));
         avatar?.fire();
-        fx.flash(start, 7);
+        fx.flash(start, 7, 60, true);
         sfx.playAt(pistol ? 'pistol' : 'rifle', start, 2, 0.94 + Math.random() * 0.09);
       }
       fx.tracer(start, end);
-      grenades.cut(slot === local ? lastEye : start, end);
       const dir = end.clone().sub(start).normalize();
       if (kind === 0) {
         const hit = world.raycast(end.clone().addScaledVector(dir, -0.4), end.clone().addScaledVector(dir, 0.4));
