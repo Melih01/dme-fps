@@ -142,45 +142,49 @@ function volume(mobile, shadows, lamps) {
       void main(){
         // The first pressure pulse expands quickly, then loses momentum.
         float spread = growth.x;
-        float depth = (float(gl_InstanceID) + band + .5) * 2.0 / LAYERS - 1.0;
-        // Rotating in place must not move the sampling planes through
-        // stationary smoke. Face the eye from the plume's centre. Inside
-        // the near volume blend back to view slices to avoid grazing rays.
+        float index = LAYERS-1.-float(gl_InstanceID)-band;
         vec3 eye = cameraPosition - modelMatrix[3].xyz;
-        vec3 jointEye = eye-join.xyz;
-        float distanceToEye = length(jointEye);
-        vec3 back = vec3(0.,0.,1.) * mat3(viewMatrix);
-        vec3 axis = jointEye/max(.001,distanceToEye);
-        float weight = smoothstep(2.9,5.1,distanceToEye)*smoothstep(-.25,.17,dot(back,axis));
-        vec3 n = normalize(mix(back,axis,weight));
-        // Integrate only the part of this slab in front of the eye.
-        // Recenter the last partial sample so crossing a plane changes
-        // optical depth continuously instead of dropping a whole layer.
         float extent = max(.001,4.95*spread);
-        float nearLimit = (dot(eye,n) + 1.28*(1.-spread)*n.y - .055)/extent;
-        // Split touching clouds along the same depth intervals. Only
-        // stretch intervals along the view direction, never across it.
-        float shift = dot(join.xyz,n)/extent;
-        float stepScale = 1.+abs(shift);
-        depth = depth*stepScale+shift;
-        float lo = max(-1.,depth-stepScale/LAYERS);
-        float hi = min(min(1.,nearLimit),depth+stepScale/LAYERS);
-        coverage = max(0.,.5*LAYERS*(hi-lo));
-        depth = clamp(.5*(lo+hi),-1.,1.);
-        // Shorter intervals by the eye smooth the foreground silhouette.
-        // Warp both endpoints, preserving total thickness along the ray.
-        float limit = clamp(nearLimit,-1.,1.);
-        depth = min(depth,limit);
-        float k = .54*(1.-smoothstep(.55,1.05,nearLimit))/max(.001,1.+limit);
-        float halfWidth = coverage/LAYERS;
-        coverage *= 1.+k*(limit-1.-2.*depth);
-        depth += k*((depth+1.)*(limit-depth)-halfWidth*halfWidth);
-        float width = sqrt(max(0.,1.-depth*depth));
-        vec3 offset = vec3(position.xy*width, depth) * extent;
-        vec3 up = abs(n.y)<.995 ? vec3(0.,1.,0.) : vec3(0.,0.,1.);
-        vec3 right = normalize(cross(up,n));
-        local = right*offset.x + cross(n,right)*offset.y + n*offset.z;
-        local.y -= 1.28 * (1.0-spread);
+        // Integrate along the eye ray, independent of camera orientation.
+        // Project a conservative rectangle around the active smoke sphere.
+        // Touching plumes move continuously onto a shared set of chords.
+        // Enlarge the bounds, retaining each cloud's own extinction scale.
+        vec3 origin = eye - join.xyz + vec3(0.,1.28*(1.-spread),0.);
+        float radius = extent+length(join.xyz);
+        float distanceToEye = length(origin);
+        // Inside the cloud only a fraction of its diameter is visible.
+        // Drop whole far layers before rasterization, tapering the last
+        // interval continuously so crossing the threshold cannot pop.
+        float count = LAYERS*(.53+.47*smoothstep(.12,.94,distanceToEye/radius));
+        float fraction = clamp(count-index,0.,1.);
+        if (fraction<=0.) {
+          gl_Position = vec4(2.,2.,2.,1.);
+          return;
+        }
+        vec3 view = -(mat3(viewMatrix)*origin);
+        vec2 scale = vec2(projectionMatrix[0][0],projectionMatrix[1][1]);
+        vec2 ndc = position.xy;
+        if (-view.z>radius) {
+          // Slopes of the two tangent rays on each axis.
+          float denom = view.z*view.z-radius*radius;
+          vec2 span = radius*sqrt(view.xy*view.xy+denom);
+          vec2 lo = clamp((-view.z*view.xy-span)*scale/denom,-1.,1.);
+          vec2 hi = clamp((-view.z*view.xy+span)*scale/denom,-1.,1.);
+          ndc = mix(lo,hi,.5+.5*ndc);
+        }
+        vec3 dir = normalize(vec3(ndc/scale,-1.))*mat3(viewMatrix);
+        // At the rim, tangential chords collapse rapidly. Ease toward
+        // concentric shells there to keep neighbouring rays coherent.
+        float closest = -dot(dir,origin);
+        float halfChord = sqrt(max(0.,radius*radius-dot(origin,origin)+closest*closest));
+        float shell = smoothstep(.46,1.12,distanceToEye/radius);
+        float enter = max(.055,mix(closest-halfChord,distanceToEye-radius,shell));
+        float exitAt = mix(closest+halfChord,distanceToEye+radius,shell);
+        float span = max(0.,exitAt-enter);
+        float f = (index+.5*fraction)/count;
+        float warp = .52*(1.-shell);
+        coverage = .5*span/extent*(1.+warp*(2.*f-1.))*fraction*(LAYERS/count);
+        local = eye+dir*(enter+span*f*(1.-warp*(1.-f)));
         vec3 uv = local/EXTENT+.5;
         // Another plume can intercept the sun before it reaches this
         // fold. Reuse the ground-shadow volumes and their blast response.
