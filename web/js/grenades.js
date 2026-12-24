@@ -1452,9 +1452,10 @@ export class Grenades {
       const ramp = THREE.MathUtils.smoothstep;
       // The initial discharge accelerates as the rising core clears the
       // floor. Keep the slow tail unchanged once the billows settle.
-      const impulse = age*(.85+.53*ramp(age,.045,.29));
-      const size = .78*(1-Math.exp(-6.8*impulse))+.22*(1-Math.exp(-2.3*age));
-      const rise = ramp(age,.035,.26);
+      const impulse = age*(.72+.86*ramp(age,.16,.315));
+      const tail = age+.10*ramp(age,.20,.38)*(1-ramp(age,.48,.92));
+      const size = .78*(1-Math.exp(-6.8*impulse))+.22*(1-Math.exp(-2.3*tail));
+      const rise = ramp(age,.035,.245);
       const jets = 1-ramp(age,.035,.205);
       const lift = rise*(1-ramp(age,.29,.76));
       u.growth.value.set(size,rise,jets,lift);

@@ -126,6 +126,20 @@ function check(mobile, wall, slit=null) {
     if (early>100 || full<10000 || rising<.38*full || rising>.7*full) {
       throw Error(JSON.stringify({mobile,early,rising,full}));
     }
+    // Keep the initial release compact before the first roll overtakes it.
+    const area=[6,12,18,30,60].map(tick=>{
+      info[HEADER+STRIDE+5]=tick;
+      render(0,0);
+      const pixels=ctx.getImageData(110,60,420,200).data;
+      let total=0;
+      for (let i=0;i<pixels.length;i+=4) if (pixels[i+2]>10) total++;
+      return total;
+    });
+    const [start,release,roll,settle]=area.map(v=>v/area[4]);
+    if (!area[4] || start<.06 || start>.13 || release<.30 || release>.46 ||
+        roll<.70 || roll>.86 || settle<.87 || settle>1.05) {
+      throw Error(JSON.stringify({mobile,start,release,roll,settle}));
+    }
     // Compare adjacent frames where circulation starts and each
     // half-cycle resets. A hidden trace must never flash into view.
     function motionAt(tick) {
