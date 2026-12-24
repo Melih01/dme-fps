@@ -207,7 +207,11 @@ function volume(mobile, shadows, lamps, flashCount) {
         // Concentrate the existing intervals near the eye before the
         // camera crosses the plume. Preserve optical depth via the
         // derivative in coverage and keep distant shells uniform.
-        float warp = .81*(1.-smoothstep(.81,1.32,distanceToEye/radius));
+        float relative = distanceToEye/radius;
+        // Hold a moderate front bias across the approach, then ease
+        // back to even spacing when the plume occupies less of the view.
+        float rimBias = .38*(1.-smoothstep(1.4,1.8,relative));
+        float warp = mix(.81,rimBias,smoothstep(.81,1.32,relative));
         coverage = .5*span/extent*(1.+warp*(2.*f-1.))*fraction*(LAYERS/count);
         local = eye+dir*(enter+span*f*(1.-warp*(1.-f)));
         vec3 uv = local/EXTENT+.5;

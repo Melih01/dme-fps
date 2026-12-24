@@ -350,6 +350,7 @@ function check(mobile, wall, slit=null, distant=false) {
 
 // Isolate illumination from the second cloud by hiding its geometry
 // only. Keep the same shared slice layout and first cloud in every pass.
+const approach=[];
 function mutualShadow(mobile) {
   const scene=new THREE.Scene();
   const world={
@@ -382,6 +383,29 @@ function mutualShadow(mobile) {
     throw Error(JSON.stringify({mobile,clear,shadow,away,restored}));
   }
   info[base+14]=0;
+  // Compare the same eye positions while crossing the sunlit edge.
+  // Freeze the smoke phase so only the sampling budget differs.
+  let error=0, outliers=0;
+  for (let i=0;i<9;i++) {
+    camera.position.z=6.5-i*.2;
+    camera.updateMatrixWorld();
+    grenades.update(info,0,1/TICK_HZ);
+    renderer.render(scene,camera);
+    ctx.drawImage(renderer.domElement,0,0);
+    const view=ctx.getImageData(200,110,240,140).data;
+    if (mobile) approach.push(view);
+    else for (let j=0;j<view.length;j+=4) {
+      const diff=Math.abs(view[j]-approach[i][j]);
+      error+=diff;
+      if (diff>20) outliers++;
+    }
+  }
+  camera.position.z=9;
+  camera.updateMatrixWorld();
+  const mean=error/(9*240*140);
+  if (!mobile && (mean>3.6 || outliers>410)) {
+    throw Error(JSON.stringify({mean,outliers}));
+  }
   // Against black, measure the advancing silhouette's deviation from
   // its 21-pixel moving average. Catch a smooth dome or a ragged cutoff.
   let roughness=0;
