@@ -1,0 +1,2 @@
+# The exact bytes are included in Game::CONTENT on every platform.
+crates/skirmish/level/skirmish.level text eol=lf

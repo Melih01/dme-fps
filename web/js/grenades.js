@@ -152,7 +152,9 @@ export class Grenades {
     this.marker.rotation.x = -Math.PI/2;
     this.dots.renderOrder = this.marker.renderOrder = 100;
     paint.side = THREE.DoubleSide;
-    this.guide.add(this.dots, this.marker);
+    this.target = new THREE.Mesh(new THREE.RingGeometry(.73,1,4),paint);
+    this.target.renderOrder = 100;
+    this.guide.add(this.dots, this.marker, this.target);
     scene.add(this.guide);
     this.cancel();
     this.items = [];
@@ -193,11 +195,20 @@ export class Grenades {
     if (!path.length) { this.guide.visible = false; return; }
     this.dots.material.color.setHex(this.held === 128 ? 0x91edff : 0xffb543);
     const m = new THREE.Matrix4(), p = new V();
+    // The simulation starts at the eye, so the arc would project to a vertical
+    // line. Lead in from the throwing hand and converge before the first bounce.
+    const hand = new V(.22,-.14,0).applyQuaternion(camera.quaternion);
+    let lead = Math.min(12, path.length / 3 - 1);
+    for (let i=1; i<lead; i++) {
+      const j = i*3;
+      if (Math.hypot(path[j]-path[j-3],path[j+1]-path[j-2],path[j+2]-path[j-1]) < .13) lead = i;
+    }
     let count = 0;
     for (let i = 0; i < path.length; i += 3) {
       p.fromArray(path, i);
       const distance = camera.position.distanceTo(p);
       if (distance < .7) continue;
+      if (i < lead*3) p.addScaledVector(hand, (1-i/(lead*3)) ** 2);
       const size = Math.max(.008, distance * .008);
       this.dots.setMatrixAt(count++, m.makeScale(size,size,size).setPosition(p));
     }
@@ -205,6 +216,10 @@ export class Grenades {
     this.dots.instanceMatrix.needsUpdate = true;
     this.marker.position.copy(p);
     this.marker.position.y += .035;
+    const size = Math.max(.06, camera.position.distanceTo(p)*.031);
+    this.target.scale.setScalar(size);
+    this.target.position.copy(p).y += size + .045;
+    this.target.quaternion.copy(camera.quaternion);
   }
 
   reset() {
