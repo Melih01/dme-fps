@@ -122,11 +122,12 @@ export class Effects {
   }
 
   /// Short-lived light flash (muzzle flash, impact).
-  flash(at, intensity) {
+  flash(at, intensity, decay = 60) {
     const light = this.glows[this.nextGlow];
     this.nextGlow = (this.nextGlow + 1) % this.glows.length;
     light.position.copy(at);
     light.intensity = intensity;
+    light.userData.fadeRate = decay;
   }
 
   tracer(from, to) {
@@ -177,8 +178,21 @@ export class Effects {
 
   explode(at) {
     const up = new THREE.Vector3(0, 1, 0);
-    this.flash(at.clone().addScaledVector(up, .67), 235);
-    this._burst(this.sparks, at, up, 118, 17, .69, 24, [8, 3.1, .54], 1, 1.75);
+    this.flash(at.clone().addScaledVector(up, .67), 235, 1500);
+    // A few bright, tapered sprays followed by slower, scattered embers.
+    // The samples share a velocity direction and the existing spark pool.
+    const ember = [7,2.15,.24];
+    const ray = new THREE.Vector3();
+    for (let i=0; i<19; i++) {
+      const azimuth = i*2.4;
+      ray.set(Math.cos(azimuth),.08+Math.random()*1.25,Math.sin(azimuth))
+        .normalize().multiplyScalar(14+Math.random()*13);
+      for (let j=0; j<9; j++) {
+        this.sparks.emit(at,ray,.21,14,ember,1-j/9);
+        ray.multiplyScalar(.974);
+      }
+    }
+    this._burst(this.sparks, at, up, 59, 12, .62, 21, ember, .9, 1.85);
     this._burst(this.dust, at, up, 20, 4.2, 1.45, 2, [.17,.132,.11], .85, 1.1);
     // The pressure front kicks dust out sideways to the existing damage radius.
     const velocity = new THREE.Vector3();
@@ -229,6 +243,6 @@ export class Effects {
     }
     this.sparks.update(delta, 0.3);
     this.dust.update(delta, 2);
-    for (const light of this.glows) light.intensity = Math.max(0, light.intensity - delta * 60);
+    for (const light of this.glows) light.intensity = Math.max(0, light.intensity - delta * (light.userData.fadeRate ?? 60));
   }
 }

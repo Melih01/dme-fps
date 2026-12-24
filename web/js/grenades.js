@@ -6,30 +6,48 @@ const V = THREE.Vector3;
 const bits = [64, 128];
 let field;
 
+// Periodic cellular noise. Splat the nearest puffs into a tile once at
+// load time so the shader can sample rounded lobes without searching cells.
+function puffTile(step, random) {
+  const tile = new Float32Array(48**3);
+  for (let z=0;z<48;z+=step) for (let y=0;y<48;y+=step) for (let x=0;x<48;x+=step) {
+    const cx=x+random()*step, cy=y+random()*step, cz=z+random()*step;
+    for (let k=Math.ceil(cz-step);k<cz+step;k++) {
+      const dz=(k-cz)/step;
+      for (let j=Math.ceil(cy-step);j<cy+step;j++) {
+        const dy=(j-cy)/step, remaining=1-dy*dy-dz*dz;
+        if (remaining<=0) continue;
+        const row = ((k+48)%48*48+(j+48)%48)*48;
+        for (let i=Math.ceil(cx-step);i<cx+step;i++) {
+          const dx=(i-cx)/step, index=row+(i+48)%48;
+          tile[index]=Math.max(tile[index],remaining-dx*dx);
+        }
+      }
+    }
+  }
+  return tile;
+}
+
 function noiseVolume() {
   if (field) return field;
-  // Pack the curl of a periodic vector potential and a density seed into
-  // one shared RGBA texture. No derivatives or flow solver per fragment.
-  const data = new Uint8Array(32 ** 3 * 4);
   let seed = 18317;
-  for (let i = 0; i < data.length; i++) {
+  function random() {
     seed = (Math.imul(seed,1664525) + 1013904223) >>> 0;
-    data[i] = seed >>> 24;
+    return seed / 4294967296;
   }
-  const potential = data.slice();
-  const diff = (a,b,c,d,k,j) => Math.min(255,Math.max(0,128 +
-    (potential[a+k]-potential[b+k]-potential[c+j]+potential[d+j])*.38));
-  const at = (x,y,z) => 4*((x&31)+32*(y&31)+1024*(z&31));
-  for (let z=0;z<32;z++) for (let y=0;y<32;y++) for (let x=0;x<32;x++) {
-    const i=at(x,y,z);
-    const dx=at(x+1,y,z), mx=at(x-1,y,z);
-    const dy=at(x,y+1,z), my=at(x,y-1,z);
-    const dz=at(x,y,z+1), mz=at(x,y,z-1);
-    data[i] = diff(dy,my,dz,mz,2,1);
-    data[i+1] = diff(dz,mz,dx,mx,0,2);
-    data[i+2] = diff(dx,mx,dy,my,1,0);
+  const large = puffTile(8,random), small = puffTile(4,random);
+  const data = new Uint8Array(48**3*4);
+  // Swizzle the potential to obtain three decorrelated components of curl.
+  const at = (x,y,z) => large[(x+48)%48+48*((y+48)%48)+2304*((z+48)%48)];
+  const curl = (x,y,z) => Math.min(255,Math.max(0,128+135*(
+    at(z,x,y+1)-at(z,x,y-1)-at(y,z+1,x)+at(y,z-1,x))));
+  for (let z=0,i=0;z<48;z++) for (let y=0;y<48;y++) for (let x=0;x<48;x++,i++) {
+    data[4*i] = curl(x,y,z);
+    data[4*i+1] = curl(y,z,x);
+    data[4*i+2] = curl(z,x,y);
+    data[4*i+3] = 255*(large[i]*.72+small[i]*.28);
   }
-  field = new THREE.Data3DTexture(data, 32, 32, 32);
+  field = new THREE.Data3DTexture(data,48,48,48);
   field.minFilter = field.magFilter = THREE.LinearFilter;
   field.wrapS = field.wrapT = field.wrapR = THREE.RepeatWrapping;
   field.needsUpdate = true;
@@ -60,17 +78,18 @@ function volume(mobile) {
     uniforms: {
       noiseMap: { value: noiseVolume() }, age: { value: 0 },
       fillMap: { value: fill }, sunDir: { value: new V() },
+      blastLight: { value: 0 },
       blast: { value: new THREE.Vector4(0,0,0,0) },
       cuts: { value: Array.from({length: 4}, () => new THREE.Vector4()) },
       ends: { value: Array.from({length: 4}, () => new V()) },
     },
-    defines: { MOBILE_VOLUME: mobile ? 1 : 0, EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
+    defines: { EXTENT: EXTENT.toFixed(3), LAYERS: layers.toFixed(1) },
     vertexShader: `
       varying vec3 local;
       varying float spread;
       uniform float age;
       void main(){
-        spread = 1.0 - exp(-2.45 * age);
+        spread = 1.0 - exp(-3.05 * age);
         float depth = (float(gl_InstanceID) + .5) * 2.0 / LAYERS - 1.0;
         float width = sqrt(1.-depth*depth);
         vec3 offset = vec3(position.xy*width, depth) * (4.95 * spread);
@@ -86,6 +105,7 @@ function volume(mobile) {
       uniform float age;
       uniform vec3 sunDir;
       uniform vec4 cuts[4], blast;
+      uniform float blastLight;
       uniform vec3 ends[4];
       void main(){
         vec3 p = (local + vec3(0.,1.12*(1.-spread),0.)) / max(.025,spread);
@@ -102,58 +122,51 @@ function volume(mobile) {
         // Roll the leading edge outwards then back over itself. Rotate the
         // radial/vertical cross section around a rising torus, then break
         // its symmetry with two scales of advected curl.
-        vec4 a0 = texture(noiseMap,p*.024 + vec3(.003,-.008,.002)*age);
-        vec3 eddy = (a0.rgb-.5);
+        vec4 a0 = texture(noiseMap,p*.089 + vec3(.007,-.019,.004)*age);
+        vec3 eddy = a0.rgb-.5;
         float radial = max(.01,length(p.xz));
-        vec2 v = vec2(radial-2.62,p.y-.24) + eddy.xy*1.45;
-        // Half-angle rotation caps stretching as the smoke ages.
-        float t = (1.36*spread + eddy.z*1.7)/(1.+1.22*dot(v,v));
+        vec2 v = vec2(radial-2.67,p.y-.26) + eddy.xy*.78;
+        float t = (1.18*spread + eddy.z*.83)/(1.+1.58*dot(v,v));
         vec2 twisted = 2.*t*(vec2(-v.y,v.x)-t*v)/(1.+t*t);
         vec3 flow = p + vec3(p.x/radial*twisted.x,twisted.y,p.z/radial*twisted.x);
-        vec3 uv = flow*.051 + eddy*.064 + vec3(.002,-.022,.003)*age;
+        vec3 uv = flow*.19 + eddy*.092 + vec3(.004,-.052,.008)*age;
         vec4 a1 = texture(noiseMap,uv);
-        vec3 fine = uv*2.83 + (a1.rgb-.5)*.13 - vec3(.0,.014,.0)*age;
-        vec4 a2 = texture(noiseMap,fine);
-        float f = a2.a;
-        float cloud = dot(vec3(a0.a,a1.a,f),vec3(.36,.43,.21));
+        float f = texture(noiseMap,uv*3.86 + (a1.rgb-.5)*.19 - vec3(0.,.044,0.)*age).a;
+        float cloud = dot(vec3(a0.a,a1.a,f),vec3(.51,.31,.18));
         float fade = smoothstep(11.,14.,age);
-        float edge = r + (.5-cloud)*1.04 + fade*(.69-.6*f);
-        float density = (1.-smoothstep(.61,.97,edge)) * (.42+1.1*cloud);
-        density *= 1.-smoothstep(.87,1.02,r);
-        density *= 1.-smoothstep(reach-.85,reach+.65,travel+(.5-f)*.75);
+        float edge = r + (.675-cloud)*.98 + fade*(.91-.7*f);
+        float density = (1.-smoothstep(.68,.91,edge)) * (.44+.76*cloud);
+        density *= 1.-smoothstep(.9,1.02,r);
+        density *= 1.-smoothstep(reach-.76,reach+.55,travel+(.67-f)*.72);
         if (density < .003) discard;
 
         float flash = 0.;
         if (blast.w > 0.) {
-          float d = blastDist + (cloud-.5)*1.4;
+          float d = blastDist + (cloud-.67)*1.4;
           density *= smoothstep(blast.w*.69,blast.w,d);
-          flash = .24 * smoothstep(4.,6.,blast.w) * (1.-smoothstep(3.,6.,d));
+          flash = blastLight * (1.-smoothstep(1.,5.6,d));
         }
         for(int i=0;i<4;i++){
           if(cuts[i].w <= 0.0) continue;
           vec3 a = local - cuts[i].xyz, b = ends[i] - cuts[i].xyz;
           float t = clamp(dot(a,b)/max(.0001,dot(b,b)),0.,1.);
-          float d = length(a-b*t)/cuts[i].w + (f-.5)*.48;
+          float d = length(a-b*t)/cuts[i].w + (f-.67)*.48;
           density *= smoothstep(.56,1.,d);
           flash += .36*smoothstep(.48,.56,cuts[i].w)*(1.-smoothstep(.8,2.,d));
         }
         density *= smoothstep(-1.43,-.96,local.y) * smoothstep(0.,.32,age) * (1.-fade);
-        // Estimate light blocked by the next fold toward the sun.
-        float shade = texture(noiseMap,uv + sunDir*.032).a;
-        float folds = (a1.a-shade)*.86 + (f-.5)*.64 + (a0.a-.5)*.43;
-        float rim = .29 + .42*q.y + .36*dot(q,sunDir) + folds + .15*r;
-        float light = clamp(rim * (.26+.74*field.g),0.,1.);
-        #if MOBILE_VOLUME
-        // Pre-graded endpoints avoid applying AgX to every blended slice.
-        vec3 color = mix(vec3(.021,.03,.052),vec3(.63,.54,.455),light*light);
-        #else
-        vec3 color = mix(vec3(.016,.023,.038),vec3(.75,.64,.52),light*light);
-        #endif
+        // Integrate a short sun-facing sample with the depth of the
+        // enclosing ellipsoid. The interior stays cool even in direct sun.
+        float shade = texture(noiseMap,uv + sunDir*.094).a;
+        float folds = (a1.a-shade)*.32 + (f-.67)*.24 + (a0.a-.67)*.32;
+        float facing = dot(q,sunDir);
+        float thickness = sqrt(max(0.,.82-dot(q,q)+facing*facing))-facing;
+        float sun = field.g * clamp(1.-.72*thickness + folds + .18*q.y,0.,1.);
+        float sky = clamp(.47+.41*q.y+.18*r+folds,0.,1.);
+        vec3 color = mix(vec3(.039,.052,.075),vec3(.175,.204,.244),sky)
+                   + vec3(.52,.36,.196)*sun*sun;
         color += flash * vec3(1.,.38,.09);
-        gl_FragColor = vec4(color,1.-exp(-density * 19.0 / LAYERS));
-        #if !MOBILE_VOLUME
-        #include <tonemapping_fragment>
-        #endif
+        gl_FragColor = vec4(color,1.-exp(-density * 23.0 / LAYERS));
         #include <colorspace_fragment>
       }`,
   });
@@ -175,9 +188,9 @@ function fireball(mobile) {
         float depth = (float(gl_InstanceID)+.5)*2./LAYERS-1.;
         vec3 offset = vec3(position.xy*sqrt(1.-depth*depth),depth);
         p = offset * mat3(viewMatrix);
-        float radius = .26 + 2.54*(1.-exp(-13.*age));
+        float radius = .32 + 2.84*(1.-exp(-19.*age));
         offset *= radius;
-        offset += mat3(viewMatrix)*vec3(0.,radius*.32 + age*1.85,0.);
+        offset += mat3(viewMatrix)*vec3(0.,radius*.22 + age*1.75,0.);
         gl_Position = projectionMatrix*(modelViewMatrix[3]+vec4(offset,0.));
       }`,
     fragmentShader: `
@@ -188,19 +201,24 @@ function fireball(mobile) {
       void main() {
         float r = length(p);
         if (r>1.) discard;
-        vec3 uv = p*.086 - vec3(.009,.084,.0)*age;
+        // Angular variation on the outward impulse produces narrow jets.
+        // Soot rises more slowly after the bright core has collapsed.
+        vec3 dir = p/max(.001,r);
+        float jet = texture(noiseMap,dir*.49).a;
+        vec3 uv = p*.36 - vec3(.044,.28,.015)*age;
         vec4 curl = texture(noiseMap,uv);
-        vec4 folds = texture(noiseMap,uv*2.7 + (curl.rgb-.5)*.13);
-        float detail = texture(noiseMap,uv*6.8 + folds.rgb*.135).a;
-        float fuel = .46*curl.a + .34*folds.a + .2*detail;
-        float edge = r + (.5-fuel)*.94;
-        float density = (1.-smoothstep(.82,1.,r))*(1.-smoothstep(.50,.92,edge))*(1.-smoothstep(.28,.61,age));
+        vec4 folds = texture(noiseMap,uv*2.9 + (curl.rgb-.5)*.19);
+        float fuel = .62*curl.a + .38*folds.a;
+        float spikes = smoothstep(.8,.97,jet)*(1.-smoothstep(.12,.32,age));
+        float edge = r + (.67-fuel)*.76 - spikes*.42;
+        float density = (1.-smoothstep(.84,1.,r))*(1.-smoothstep(.39,.72,edge))*(1.-smoothstep(.23,.6,age));
         if (density<.003) discard;
-        float heat = 1.44 - 3.61*age - 1.08*r + (fuel-.5)*2.7 + (detail-.5)*.46;
-        vec3 soot = vec3(.026,.021,.019) * (.4+fuel+max(0.,p.y));
-        vec3 fire = mix(vec3(.74,.026,.002),vec3(1.,.28,.012),smoothstep(.09,.57,heat));
-        fire = mix(fire,vec3(1.,.91,.49),smoothstep(.56,.98,heat));
-        vec3 color = mix(soot,fire,smoothstep(.0,.26,heat));
+        float heat = 1.58 - 5.65*age - 1.31*r + (fuel-.67)*1.82 - spikes*.34;
+        vec3 soot = mix(vec3(.012,.011,.012),vec3(.204,.169,.126),
+          clamp(.35+.52*p.y + (.67-fuel)*.85 + age*.48,0.,1.));
+        vec3 fire = mix(vec3(.97,.094,.006),vec3(1.,.55,.062),smoothstep(.05,.47,heat));
+        fire = mix(fire,vec3(1.,.97,.77),smoothstep(.39,.78,heat));
+        vec3 color = mix(soot,fire,smoothstep(-.03,.17,heat));
         gl_FragColor = vec4(color,1.-exp(-density*14./LAYERS));
         #include <colorspace_fragment>
       }`,
@@ -552,11 +570,13 @@ export class Grenades {
       blast.w = 0;
       let closestEdge = 5;
       for (const h of this.blasts) {
-        const radius = 6.3 * THREE.MathUtils.smoothstep(1.9-h.left,0,.16)
+        const elapsed = 1.9-h.left + 1/TICK_HZ;
+        const radius = 6.3 * THREE.MathUtils.smoothstep(elapsed,0,.105)
           * THREE.MathUtils.smoothstep(h.left,0,1.77);
         const edge = center.distanceTo(h.start) - radius;
         if (edge < closestEdge) {
           closestEdge = edge;
+          u.blastLight.value = 1.8*(1-THREE.MathUtils.smoothstep(elapsed,0,.17));
           blast.set(h.start.x-center.x,h.start.y-center.y,h.start.z-center.z,radius);
         }
       }
