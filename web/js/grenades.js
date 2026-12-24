@@ -581,9 +581,19 @@ function volume(mobile, shadows, lamps, flashCount) {
         float edge = plume(deformed) + (.68-cloud)*(.94-.38*low+.17*crest+.35*lip);
         vec3 sheet = (q + eddy*.095 + vec3(0.,.32,0.))*vec3(.94,1.55,.96);
         // Clear the low sheet while cohesive lobes linger overhead.
-        float erosion = fade*(.34+(.68-cloud)*1.4 + .19*ground + (.68-a1.a)*.47);
+        // As inflow dies the low sheet breaks first. Keep entrained
+        // strands in the rising column, moving with the transported folds.
+        float loft = smoothstep(-.38,1.48,local.y);
+        float erosion = fade*(.46-.29*loft+.29*ground+(.68-cloud)*1.16
+                            +(.68-a0.a)*.61+(.68-a1.a)*.39);
         edge = mix(edge,dot(sheet,sheet)+(.68-a0.a)*.37,ground*.89) + erosion;
         float density = (1.-smoothstep(.49,.78,edge)) * (.44+.78*cloud);
+        // Clear cold gas faster than the elevated, lit filaments. Drive
+        // the last pockets with the same eddies as the illumination.
+        if (fade>0.) {
+          float remnant = smoothstep(.45,.85,.59*a0.a+.41*a1.a);
+          density *= mix(1.,(.19+1.32*loft)*(.49+1.03*remnant),fade*fade);
+        }
         // During discharge, faster filaments reach the outer envelope
         // while ambient air cuts between them. Keep the core continuous.
         float rim = r+.14*crown*notch;
@@ -683,7 +693,7 @@ function volume(mobile, shadows, lamps, flashCount) {
         color += diffusion*((scattered-color)*innerLight.x+vec3(.132,.084,.043)*innerLight.y);
         // Keep the baked illumination fixed to the yard while moving
         // folds absorb more light along their dense inner edges.
-        float extinction = smoothstep(.48,.90,.68*cloud+.32*a1.a);
+        float extinction = smoothstep(.48,.90,(.68*cloud+.32*a1.a)*(1.-.46*fade));
         color += lampLight*(.82-.53*extinction)*(.68+.32*clamp(edge+.45,0.,1.));
         // The first moment points toward the lit side. Equal opposing
         // lights retain their energy even if their directions cancel.
@@ -1474,19 +1484,19 @@ export class Grenades {
       const cycle = turns-Math.floor(turns);
       const alt = cycle<.5 ? cycle+.5 : cycle-.5;
       const blend = ramp(Math.abs(2*cycle-1),0,1);
-      const circulation = ramp(age,.48,1.55)*(1-.7*fade);
+      const circulation = ramp(age,.48,1.55)*(1-.37*fade);
       u.current.value.set((cycle-.5)/frequency,(alt-.5)/frequency,blend,1.31*circulation);
       const clock = .72*pulse + .21*age + .401*Math.max(0,age-.84) - .14*Math.max(0,age-1.28);
       // Let the carrier keep moving while the ring loses energy at expiry.
       const carry = Math.max(0,clock-1.28);
       // The initial lift slows as gas rolls back down the outer curtain.
       // Once established, the circulation carries both scales of detail.
-      const updraft = .69*pulse+.31*clock;
+      const updraft = .69*pulse+.31*clock+.82*fade;
       u.coarseOffset.value.set(.016*clock+.005*carry,.009*clock+.006*carry,-.066*updraft);
       u.fineOffset.value.set(.014*clock+.021*carry,-.093*updraft,.006*clock+.007*carry);
       u.motion.value.set(pulse,clock,1-Math.exp(-1.55*age),opacityAtAge*(1-.63*fade));
       const wind = .34*THREE.MathUtils.smoothstep(age,.45,10.5)+.94*fade;
-      const drift = u.drift.value.set(wind,.85*fade,-.42*wind,fade);
+      const drift = u.drift.value.set(wind,1.12*fade,-.42*wind,fade);
       // The projected mass already includes local clearing and recovery.
       // Never drop the entire shadow when the blast reaches the centre.
       let channel=-1;
@@ -1496,7 +1506,7 @@ export class Grenades {
                              center.z+.54*drift.z,1);
       }
       this.groundShade?.add(center,u.fillMap.value.image.data,u.growth.value,drift,heads,
-                            opacityAtAge,front.w ? u : null,channel);
+                            u.motion.value.w,front.w ? u : null,channel);
       let count = 0;
       for (const h of this.holes) {
         if (count === 4) break;

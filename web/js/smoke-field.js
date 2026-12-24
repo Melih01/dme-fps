@@ -496,9 +496,14 @@ export class GroundShade {
       const height=center.y+y*CELL;
       if (height<0) continue;
       const px=X-height*this.sx/STEP, pz=Z-height*this.sz/STEP;
-      const qy=((y*CELL+1.28*(1-size))/size-drift.y)*.302;
-      if (qy>1.05) break;
       const lift=.26+.74*Math.min(1,(y+4)/10);
+      const qy=((y*CELL+1.28*(1-size))/size-lift*drift.y)*.302;
+      if (qy>1.05) break;
+      const l=Math.max(0,Math.min(1,(y*CELL+.38)/1.86));
+      const loft=l*l*(3-2*l);
+      const layerOpacity=opacity*(1+fade*fade*(1.32*loft-.81));
+      const loss = fade*(.46-.29*loft
+                       +.29*Math.max(0,Math.min(1,(-.4-y*CELL)/.72)));
       for (let z=-14;z<=14;z+=2) for (let x=-14;x<=14;x+=2) {
         const at=4*(H+x+N*(H+y+N*(H+z)));
         const travel=field[at]/32;
@@ -511,8 +516,8 @@ export class GroundShade {
           const h=heads[j];
           edge=Math.min(edge,(qx-h.x)**2+(qy-h.y)**2+(qz-h.z)**2+.46);
         }
-        let mass=opacity*Math.min(1,(reach+.4-travel)/.8)
-                  *Math.min(1,(.84-edge-.38*fade)*2.3);
+        let mass=layerOpacity*Math.min(1,(reach+.4-travel)/.8)
+                  *Math.min(1,(.84-edge-loss)*2.3);
         if (height>.8) mass*=field[at+1]/255;
         if (mass<=0) continue;
         if (pressure) {

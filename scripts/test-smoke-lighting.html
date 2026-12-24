@@ -283,6 +283,28 @@ function mutualShadow(mobile) {
   if (clear-shadow<20 || shadow<60 || Math.abs(away-restored)>1) {
     throw Error(JSON.stringify({mobile,clear,shadow,away,restored}));
   }
+  // Track the last sunlit rolls separately from the low sheet. Hold
+  // the camera still and replay the same phase after expiry.
+  info[base+14]=0;
+  function dispersal(tick) {
+    info[base+5]=tick;
+    grenades.update(info,0,1/TICK_HZ);
+    renderer.render(scene,camera);
+    ctx.drawImage(renderer.domElement,0,0);
+    const band=y=>{
+      const pixels=ctx.getImageData(220,y,200,36).data;
+      let sum=0;
+      for (let i=0;i<pixels.length;i+=4) sum+=pixels[i];
+      return sum/(200*36);
+    };
+    return [band(114),band(186),grenades.groundShade.data.reduce((sum,v)=>sum+v,0)];
+  }
+  const full=dispersal(660), thin=dispersal(792), end=dispersal(840), repeat=dispersal(792);
+  if (thin[0]<2*thin[1] || thin[0]>=full[0] || thin[1]<2 ||
+      thin[2]<=0 || thin[2]>=full[2] || end.some(Boolean) ||
+      repeat.some((v,i)=>Math.abs(v-thin[i])>1)) {
+    throw Error(JSON.stringify({mobile,full,thin,end,repeat}));
+  }
 }
 
 try {
