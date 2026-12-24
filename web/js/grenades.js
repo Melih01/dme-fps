@@ -96,6 +96,7 @@ function volume(mobile, shadows, lamps, flashCount) {
       flashes: { value: Array.from({length:flashCount}, () => new THREE.Vector4()) },
       plumes: { value: shadows.volumes }, plumeMap: {value:lamps.plumeMap},
       plumeGrid: {value:lamps.plumeGrid},
+      windowOut: { value: new Float32Array(4) }, windowPass: { value: new Float32Array(2) },
       outlet: { value: new Float32Array(4) }, passage: { value: new Float32Array(2) },
       band: { value: 0 }, join: { value: new THREE.Vector4(0,0,0,0) },
       heads: { value: Array.from({length:4}, () => new V()) },
@@ -304,7 +305,8 @@ function volume(mobile, shadows, lamps, flashCount) {
       uniform float age;
       uniform vec3 sunDir;
       uniform vec4 drift, outlet, motion, current;
-      uniform vec2 passage;
+      uniform vec2 passage, windowPass;
+      uniform vec4 windowOut;
       uniform vec3 coarseOffset, fineOffset;
       uniform vec4 cuts[MAX_WAKES], waves[2], waveTimes;
       uniform vec3 seed, heads[4];
@@ -548,14 +550,25 @@ function volume(mobile, shadows, lamps, flashCount) {
         // this smaller roll in the frame of the opening, not the canister.
         float jet = 0., filling = 0.;
         vec3 bent = flow;
-        if (dot(outlet.zw,outlet.zw)>.5) {
-          vec2 dir = outlet.zw;
-          vec2 offset = local.xz-outlet.xy;
+        vec4 throatAxis = outlet;
+        vec2 route = passage;
+        float sill = 0.;
+        if (dot(windowOut.zw,windowOut.zw)>.5) {
+          vec2 offset = local.xz-windowOut.xy;
+          if (dot(offset,windowOut.zw)>-.38 && abs(dot(offset,vec2(-windowOut.w,windowOut.z)))<4.3) {
+            throatAxis = windowOut;
+            route = windowPass;
+            sill = 1.;
+          }
+        }
+        if (dot(throatAxis.zw,throatAxis.zw)>.5) {
+          vec2 dir = throatAxis.zw;
+          vec2 offset = local.xz-throatAxis.xy;
           float along = dot(offset,dir);
           float across = dot(offset,vec2(-dir.y,dir.x));
-          float emerge = smoothstep(-.25,1.9,reach-passage.y);
+          float emerge = smoothstep(-.25,1.9,reach-route.y);
           float spill = smoothstep(-.38,.45,along)*(1.-smoothstep(1.7,3.5,along))*emerge;
-          float width = passage.x+.42*max(0.,along);
+          float width = route.x+.42*max(0.,along);
           jet = spill*(1.-smoothstep(.68*width,width+.74,abs(across)));
           // The narrow stream widens after the jambs. Ambient air stays in
           // the corners until the curling front has travelled past them.
@@ -568,9 +581,16 @@ function volume(mobile, shadows, lamps, flashCount) {
                            +.55*smoothstep(.45,1.85,abs(across)))*(1.-smoothstep(.25,.86,age));
           // A second roll rises behind the leading puff. Keep the
           // turnover tied to the travel time through the actual passage.
-          float overturn = smoothstep(.24,1.04,age-.055*passage.y)*emerge;
+          float overturn = smoothstep(.24,1.04,age-.055*route.y)*emerge;
+          // The sill directs the initial stream above the floor. Entrained
+          // air rolls underneath as the suspended front loses momentum.
+          float elevated = sill*(1.-overturn);
+          float stream = elevated*jet*(1.-smoothstep(.22,.82,abs(local.y-.36)));
+          filling -= .42*stream;
+          filling += elevated*wake*(1.45*(1.-smoothstep(-1.05,.2,local.y))
+                                  +.73*smoothstep(.72,1.85,local.y)+.32*lateral);
           vec2 rel = vec2(along-.24-1.18*emerge+.33*overturn,
-                          local.y+.55-.81*emerge-.39*overturn)+eddy.xy*.58;
+                          local.y+.55-.82*elevated-.81*emerge-.39*overturn)+eddy.xy*.58;
           float spin = (.75*emerge+.21*lift+.26*eddy.z)/(1.+dot(rel,rel));
           vec2 turn = 2.*spin*(vec2(rel.y,-rel.x)-spin*rel)/(1.+spin*spin);
           float feed = turn.x-.74*emerge*(1.-smoothstep(-.6,1.,local.y));
@@ -1266,7 +1286,7 @@ export class Grenades {
         const path = this.pressurePath({start:sample});
         u.firstPath.value = path;
         this.pathPool.push(path);
-        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data, u.outlet.value, u.passage.value);
+        smokeField(sample,this.world.smokeObstacles,this.sunlight,u.fillMap.value.image.data, u.outlet.value, u.passage.value, u.windowOut.value, u.windowPass.value);
         u.fillMap.value.needsUpdate = true;
       }
     }
@@ -1345,7 +1365,7 @@ export class Grenades {
     u.center.value.copy(center);
     u.seed.value.copy(center).multiplyScalar(.057);
     u.sunDir.value.copy(this.world.sunDirection).negate();
-    smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data, u.outlet.value, u.passage.value);
+    smokeField(center, this.world.smokeObstacles, this.sunlight, u.fillMap.value.image.data, u.outlet.value, u.passage.value, u.windowOut.value, u.windowPass.value);
     u.fillMap.value.needsUpdate = true;
   }
 
@@ -1635,7 +1655,8 @@ export class Grenades {
                              center.z+.54*drift.z,1);
       }
       this.groundShade?.add(center,u.fillMap.value.image.data,u.growth.value,drift,heads,
-                            u.motion.value.w,front.w ? u : null,channel);
+                            u.motion.value.w,front.w ? u : null,channel,
+                            u.windowPass.value[0] ? u : null);
       let count = 0;
       for (const h of this.holes) {
         if (count === MAX_WAKES) break;

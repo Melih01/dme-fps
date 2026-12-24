@@ -368,9 +368,9 @@ export function pressureField(center, obstacles, data) {
 // Find the nearest reachable, lintelled gap in the waist-high slice.
 // Requiring open air on both faces excludes thin insets and blind pockets.
 // The port's doorways run along X or Z. Store the throat and outward axis.
-function outletAt(source, out, passage, data) {
+function outletAt(source, out, passage, data, windowOut, windowPass) {
   const sx=source%N, sz=Math.floor(source/ROW);
-  let nearest=5.1;
+  let nearest=5.1, raised=5.1;
   for (const axis of [1,ROW]) {
     const side=axis===1 ? ROW : 1;
     for (let plane=2;plane<N-2;plane++) {
@@ -384,21 +384,28 @@ function outletAt(source, out, passage, data) {
           const k=plane*axis+H*N+Math.floor(mid)*side;
           const x=axis===1 ? plane : mid, z=axis===1 ? mid : plane;
           const d=axis===1 ? x-sx : z-sz;
-          if (d && arrival[k]*CELL<nearest && !solid[k-2*axis] && !solid[k+2*axis]
-              && !solid[k-2*N] && (solid[k+3*N] || solid[k+4*N] || solid[k+5*N])) {
-            nearest=arrival[k]*CELL;
-            if (passage) {
-              // Reuse the front arrival at the lower opening. Even-width
-              // gaps straddle two cells, so either side can feed the jet.
-              const low=k-2*N;
+          // A window and a doorway may both vent the same cloud. The
+          // sill blocks the lower cells, so use the first open row above
+          // it and keep the two arrival times independent.
+          const sill=solid[k-2*N]!==0;
+          const dist=arrival[k]*CELL;
+          if (d && dist<(sill ? raised : nearest) && !solid[k-2*axis] && !solid[k+2*axis]
+              && (solid[k+3*N] || solid[k+4*N] || solid[k+5*N])
+              && (!sill || (windowOut && !solid[k+N] && !solid[k+2*N]))) {
+            const target=sill ? windowOut : out;
+            const route=sill ? windowPass : passage;
+            if (sill) raised=dist;
+            else nearest=dist;
+            if (route) {
+              const low=sill ? k : k-2*N;
               const other=width%2 ? low : low+side;
-              passage[0]=width*CELL*.5;
-              passage[1]=Math.min(data[4*low],data[4*other])/32;
+              route[0]=width*CELL*.5;
+              route[1]=Math.min(data[4*low],data[4*other])/32;
             }
-            out[0]=(x-H)*CELL;
-            out[1]=(z-H)*CELL;
-            out[2]=axis===1 ? Math.sign(d) : 0;
-            out[3]=axis===ROW ? Math.sign(d) : 0;
+            target[0]=(x-H)*CELL;
+            target[1]=(z-H)*CELL;
+            target[2]=axis===1 ? Math.sign(d) : 0;
+            target[3]=axis===ROW ? Math.sign(d) : 0;
           }
         }
         jamb=j;
@@ -407,7 +414,9 @@ function outletAt(source, out, passage, data) {
   }
 }
 
-export function smokeField(center, obstacles, sunlight, data, outlet, passage) {
+export function smokeField(center, obstacles, sunlight, data, outlet, passage, windowOut, windowPass) {
+  if (windowOut) windowOut.fill(0);
+  if (windowPass) windowPass.fill(0);
   if (passage) passage.fill(0);
   if (outlet) outlet.fill(0);
   solid.fill(0);
@@ -444,7 +453,7 @@ export function smokeField(center, obstacles, sunlight, data, outlet, passage) {
     data[offset+1]=sunlight(wx,wy,wz,true);
     data[offset+2]=skylight[i];
   }
-  if (outlet) outletAt(source,outlet,passage,data);
+  if (outlet) outletAt(source,outlet,passage,data,windowOut,windowPass);
   indirectSun(data);
 }
 
@@ -531,11 +540,15 @@ export class GroundShade {
     this.contact.fill(0);
   }
 
-  add(center, field, growth, drift, heads, opacity, pressure, channel=-1) {
+  add(center, field, growth, drift, heads, opacity, pressure, channel=-1, vent=null) {
     if (opacity<=.001 || growth.x<.05) return;
     const size=growth.x, reach=5.15*size;
     const X=center.x/STEP+SIDE/2-.5, Z=center.z/STEP+SIDE/2-.5;
     const fade=drift.w;
+    const opening=vent?.windowOut.value;
+    const passage=vent?.windowPass.value;
+    const elevated=vent ? 1-smooth(.24,1.04,vent.age.value-.055*passage[1])
+                       *smooth(-.25,1.9,reach-passage[1]) : 0;
     for (let y=-4;y<=10;y+=2) {
       const height=center.y+y*CELL;
       if (height<0) continue;
@@ -550,7 +563,17 @@ export class GroundShade {
                        +.29*Math.max(0,Math.min(1,(-.4-y*CELL)/.72)));
       for (let z=-14;z<=14;z+=2) for (let x=-14;x<=14;x+=2) {
         const at=4*(H+x+N*(H+y+N*(H+z)));
-        const travel=field[at]/32;
+        let travel=field[at]/32;
+        // A raised jet only casts a contact shadow once its lower
+        // curtain reaches the ground. Follow the shader's return time.
+        if (elevated>0 && travel<reach+.4 && y<=0) {
+          const dx=x*CELL-opening[0], dz=z*CELL-opening[1];
+          const along=dx*opening[2]+dz*opening[3];
+          const across=Math.abs(dz*opening[2]-dx*opening[3]);
+          const wake=smooth(-.32,.5,along)*(1-smooth(2.6,4.3,across))
+                    *(1-smooth(2.,3.6,along));
+          travel+=1.45*elevated*wake*(1-smooth(-1.05,.2,y*CELL));
+        }
         if (travel>=reach+.4 || (!field[at+1] && height>.8)) continue;
         const qx=(x*CELL/size-lift*drift.x)*.21;
         const qz=(z*CELL/size-lift*drift.z)*.21;

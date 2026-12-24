@@ -173,8 +173,9 @@ assert.equal(data[at(4,0,8)],directDiagonal);
 const exit = new Float32Array(4), passage = new Float32Array(2);
 const door = [box([1.92,1.7,-5],[.1,1.7,4.3]),box([1.92,1.7,5],[.1,1.7,4.3]),
               box([1.92,2.86,0],[.1,.47,.7])];
+const windowOut=new Float32Array(4), windowPass=new Float32Array(2);
 function findExit(boxes) {
-  smokeField(center,[box([0,-.5,0],[9,.5,9]),box([0,3.5,0],[9,.2,9]),...boxes],()=>255,data,exit,passage);
+  smokeField(center,[box([0,-.5,0],[9,.5,9]),box([0,3.5,0],[9,.2,9]),...boxes],()=>255,data,exit,passage,windowOut,windowPass);
   return Array.from(exit);
 }
 assert.deepEqual(findExit(door).slice(1),[0,1,0]);
@@ -274,4 +275,24 @@ const prior=ground.projection.data.slice();
 castMass(3,null,{x:sun.x*3,y:center.y+sun.y*3,z:3});
 assert.deepEqual(ground.projection.data,prior);
 assert.deepEqual(castMass(-1,null),[0,0,0,0]);
+// A wall with a raised opening opposite a normal doorway must feed
+// two independent fronts. A blocked or removed window leaves no jet.
+const raisedDoor=door.map(({p,h})=>box([-p[0],p[1],p[2]],h));
+const sill=box([-1.92,.55,0],[.1,.55,.7]);
+findExit([...door,...raisedDoor,sill]);
+assert.deepEqual(Array.from(exit.slice(2)),[1,0]);
+assert.deepEqual(Array.from(windowOut.slice(2)),[-1,0]);
+assert.ok(windowPass[1]>passage[1] && windowPass[1]<3);
+function skirt(age) {
+  covered.clear();
+  covered.add(center,data,{x:.84},{x:0,y:0,z:0,w:0},[],1,null,-1,
+    {windowOut:{value:windowOut},windowPass:{value:windowPass},age:{value:age}});
+  covered.finish();
+  return [sample(covered,-2.7,0),sample(covered,2.7,0)];
+}
+const suspended=skirt(.35), settled=skirt(1.6);
+assert.ok(suspended[0]<settled[0] && suspended[1]===settled[1],JSON.stringify({suspended,settled}));
+findExit([...door,...raisedDoor,box([-1.92,1.2,0],[.1,1.2,.7])]);
+assert.deepEqual(Array.from(windowOut),[0,0,0,0]);
+assert.deepEqual(Array.from(windowPass),[0,0]);
 console.log('Smoke field OK');
