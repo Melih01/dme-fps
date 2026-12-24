@@ -96,6 +96,7 @@ function volume(mobile) {
       varying float coverage;
       varying vec3 visibility;
       varying float forwardScatter;
+      varying vec2 innerLight;
       uniform float age;
       precision highp sampler3D;
       uniform sampler3D fillMap;
@@ -148,6 +149,14 @@ function volume(mobile) {
         float nearLimit = (dot(eye,n) + 1.12*(1.-spread)*n.y - .055)/extent;
         coverage = clamp(.5+.5*LAYERS*(nearLimit-depth),0.,1.);
         depth -= (1.-coverage)/LAYERS;
+        // Shorter intervals by the eye smooth the foreground silhouette.
+        // Warp both endpoints, preserving total thickness along the ray.
+        float limit = clamp(nearLimit,-1.,1.);
+        depth = min(depth,limit);
+        float k = .54*(1.-smoothstep(.55,1.05,nearLimit))/max(.001,1.+limit);
+        float halfWidth = coverage/LAYERS;
+        coverage *= 1.+k*(limit-1.-2.*depth);
+        depth += k*((depth+1.)*(limit-depth)-halfWidth*halfWidth);
         float width = sqrt(max(0.,1.-depth*depth));
         vec3 offset = vec3(position.xy*width, depth) * extent;
         vec3 up = abs(n.y)<.995 ? vec3(0.,1.,0.) : vec3(0.,0.,1.);
@@ -162,7 +171,19 @@ function volume(mobile) {
         if (glow.w>0.) visibility.x = visibleFrom(glow.xyz,2.3);
         if (waves[0].w>0. && waveTimes.z>0.) visibility.y = visibleFrom(waves[0].xyz,5.8);
         if (waves[1].w>0. && waveTimes.w>0.) visibility.z = visibleFrom(waves[1].xyz,5.8);
-        float here = texture(fillMap,uv).r;
+        vec4 cell = texture(fillMap,uv);
+        float here = cell.r;
+        // Dense gas close to the eye mixes light arriving from several
+        // directions. Gather broad illumination on the slice grid only.
+        float nearEye = 1.-smoothstep(.23,2.6,length(ray));
+        innerLight = vec2(nearEye,0.);
+        if (nearEye>0. && coverage>0.) {
+          vec3 d = vec3(1.5*CELL_UV,0.,0.);
+          float light = texture(fillMap,uv+d.xyz).g + texture(fillMap,uv-d.xyz).g
+                      + texture(fillMap,uv+d.yxz).g + texture(fillMap,uv-d.yxz).g
+                      + texture(fillMap,uv+d.yzx).g + texture(fillMap,uv-d.yzx).g;
+          innerLight.y = nearEye*(.25*cell.g+.125*light);
+        }
         vec3 radial = local + vec3(0.,1.28,0.);
         float delay = here*(255./32.) - length(radial);
         deflection = vec3(0.);
@@ -183,6 +204,7 @@ function volume(mobile) {
       varying float coverage;
       varying vec3 visibility;
       varying float forwardScatter;
+      varying vec2 innerLight;
       uniform sampler3D noiseMap, fillMap;
       uniform float age;
       uniform vec3 sunDir;
@@ -374,6 +396,11 @@ function volume(mobile) {
         // Forward scattering peaks on sunlit, optically thin folds.
         color += vec3(.37,.25,.14)*forwardScatter*sun*transmission
                * (1.-smoothstep(.08,.79,density));
+        // Let fresh shot channels and open edges retain their contrast.
+        float diffusion = .81*smoothstep(.22,.92,density)*(1.-min(1.,exposed));
+        vec3 scattered = vec3(.017,.028,.049)*(.53+.47*field.b)
+                       + vec3(.064,.035,.013)*field.a;
+        color += diffusion*((scattered-color)*innerLight.x+vec3(.132,.084,.043)*innerLight.y);
         color += flash * vec3(1.,.38,.09);
         gl_FragColor = vec4(color,1.-exp(-density * coverage * 23.0 / LAYERS));
         #include <colorspace_fragment>

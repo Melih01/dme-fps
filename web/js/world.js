@@ -323,6 +323,7 @@ function addSmokeShade(shader, shadows) {
       if (uSmoke[0].w>0.) {
         vec3 positionWS = cameraPosition - vViewPosition * mat3(viewMatrix);
         float obscured = 0.;
+        vec4 opacity = uSmokeOpacity;
         for (int i=0; i<4; i++) {
           vec4 s = uSmoke[i];
           if (s.w<=0.) break;
@@ -332,7 +333,8 @@ function addSmokeShade(shader, shadows) {
           vec3 d = v-t*uDaylight;
           d.y *= 1.38;
           float shade = 1.-smoothstep(.18*s.w*s.w,1.24*s.w*s.w,dot(d,d));
-          obscured = max(obscured, uSmokeOpacity[i]*shade*(1.-smoothstep(.55*s.w,1.6*s.w,t)));
+          obscured = max(obscured, opacity.x*shade*(1.-smoothstep(.55*s.w,1.6*s.w,t)));
+          opacity = opacity.yzwx;
         }
         outgoingLight *= 1.-obscured*vec3(.48,.43,.36);
       }
