@@ -44,13 +44,13 @@ function check(mobile, wall) {
   info[0]=1;
   info.set([2*TICK_HZ,0,.08,0],HEADER+STRIDE+5);
   // Keep age fixed to isolate flash scattering from the moving density.
-  function render(left,right) {
+  function render(left,right,ticks=1) {
     glows[0].intensity=left;
     glows[5].intensity=right;
-    grenades.update(info,0,1/60);
+    grenades.update(info,0,ticks/TICK_HZ);
     renderer.render(scene,camera);
     ctx.drawImage(renderer.domElement,0,0);
-    return [239,401].map(x=>{
+    return [239,401,320].map(x=>{
       const pixels=ctx.getImageData(x-26,154,52,52).data;
       let red=0;
       for (let i=0;i<pixels.length;i+=4) red+=pixels[i];
@@ -63,6 +63,22 @@ function check(mobile, wall) {
     if (base[i]<2 || Math.abs(off[i]-base[i])>1 ||
         (wall ? Math.max(single,combined)>1 : single<10 || combined<single-2)) {
       throw Error(JSON.stringify({mobile,wall,i,base,left,right,both,off}));
+    }
+  }
+
+  // Trigger just the pressure/lighting response. Keep plume age and camera
+  // fixed so the comparison cannot pass from fireball pixels or changing noise.
+  if (!wall) {
+    const origin=new THREE.Vector3(0,.08,0);
+    grenades.cut(origin,origin,true);
+    const flash=render(0,0,2)[2];
+    const open=render(0,0,16)[2];
+    const held=render(0,0,78)[2];
+    const closed=render(0,0,116)[2];
+    const center=base[2];
+    if (flash<center+10 || open>center*.20 ||
+        held>center*.35 || Math.abs(closed-center)>1) {
+      throw Error(JSON.stringify({mobile,center,flash,open,held,closed}));
     }
   }
 }

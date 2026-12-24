@@ -5,7 +5,7 @@ import { GRID, EXTENT, GroundShade, SHADE_SPAN, PRESSURE_CELL, pressureField, la
 
 const V = THREE.Vector3;
 const bits = [64, 128];
-const PRESSURE_LIFE = 1.9;
+const PRESSURE_LIFE = 3.38;
 const WAKE_LIFE = .62;
 let field;
 
@@ -320,7 +320,7 @@ function volume(mobile, shadows, lamps, flashCount) {
           float dist = length(delta);
           float low = 1.-smoothstep(-1.19,.31,local.y);
           float high = smoothstep(-.41,1.3,local.y);
-          float pressure = wave.w*(1.+.14*high-.45*low*recovery);
+          float pressure = wave.w*(1.+.14*high-(.45*low+.085*high)*recovery);
           // Only the direct ray carries the flash. Pressure can still
           // reach sheltered air by travelling around an obstacle.
           float light = i==0 ? waveTimes.z*waveVisibility.x : waveTimes.w*waveVisibility.y;
@@ -519,7 +519,7 @@ function volume(mobile, shadows, lamps, flashCount) {
 
         if (gap<1.25) {
           float breakup = (a0.a-.67)*.21 + (a1.a-.67)*.079 + (f-.67)*.042;
-          float d = gap + clamp(breakup,-.21,.17);
+          float d = gap + clamp(breakup*(1.+.62*ring),-.21,.17);
           density *= smoothstep(.67,1.,d)*(1.+.36*ring);
         }
         density *= channel*(1.+.23*curl);
@@ -1254,11 +1254,13 @@ export class Grenades {
       for (const h of this.blasts) {
         const elapsed = PRESSURE_LIFE-h.left;
         if (elapsed > age+dt) continue;
-        const radius = 6.35 * THREE.MathUtils.smoothstep(elapsed,0,.11)
-          * THREE.MathUtils.smoothstep(h.left,0,1.49);
+        // Air first leaks back along the floor and the compressed rim.
+        // Only then does the displaced core collapse into the opening.
+        const rim = 1-.06*ramp(elapsed,.16,2.3);
+        const radius = 6.35*ramp(elapsed,0,.11)*rim*ramp(h.left,0,1.49);
         const edge = center.distanceTo(h.start)-radius;
         if (edge>=nextEdge) continue;
-        const recovery = THREE.MathUtils.smoothstep(elapsed,.23,1.07);
+        const recovery = THREE.MathUtils.smoothstep(elapsed,.32,2.13);
         const flash = 1.8*(1-THREE.MathUtils.smoothstep(elapsed,0,.17));
         const path = this.pressurePath(h);
         // Keep the ground shadow intact when the centre is sheltered.

@@ -458,7 +458,7 @@ export class GroundShade {
             const recover=j ? pressure.waveTimes.value.y : pressure.waveTimes.value.x;
             const low=Math.max(0,Math.min(1,(.31-y*CELL)/1.5));
             const high=Math.max(0,Math.min(1,(y*CELL+.41)/1.71));
-            const radius=wave.w*(1+.14*high-.45*low*recover);
+            const radius=wave.w*(1+.14*high-(.45*low+.085*high)*recover);
             const dist=Math.sqrt(dx*dx+dy*dy+dz*dz);
             if (dist>=radius) continue;
             const map=j ? pressure.secondPath : pressure.firstPath;
