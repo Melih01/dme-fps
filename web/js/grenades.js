@@ -91,7 +91,8 @@ function volume(mobile, shadows, lamps, flashCount) {
       firstPath: { value: null }, secondPath: { value: null },
       waveTimes: { value: new THREE.Vector4() },
       flashes: { value: Array.from({length:flashCount}, () => new THREE.Vector4()) },
-      plumes: { value: shadows.volumes }, plumeOpacity: { value: shadows.opacity },
+      plumes: { value: shadows.volumes }, plumeMap: {value:lamps.plumeMap},
+      plumeGrid: {value:lamps.plumeGrid},
       outlet: { value: new Float32Array(4) }, passage: { value: new Float32Array(2) },
       band: { value: 0 }, join: { value: new THREE.Vector4(0,0,0,0) },
       heads: { value: Array.from({length:4}, () => new V()) },
@@ -113,7 +114,9 @@ function volume(mobile, shadows, lamps, flashCount) {
       varying float sunlight;
       varying vec3 lampLight;
       uniform float band;
-      uniform vec4 join, plumes[4], plumeOpacity;
+      uniform vec4 join, plumes[4];
+      uniform sampler2D plumeMap;
+      uniform vec3 plumeGrid;
       precision highp sampler3D;
       uniform sampler3D fillMap, lampMap;
       uniform vec3 lampOrigin, lampScale;
@@ -199,19 +202,17 @@ function volume(mobile, shadows, lamps, flashCount) {
         // fold. Reuse the ground-shadow volumes and their blast response.
         sunlight = 1.;
         if (plumes[1].w>0. && coverage>0.) {
-          vec4 opacity = plumeOpacity;
+          vec3 world = local+modelMatrix[3].xyz;
+          vec2 p = world.xy-world.z*sunDir.xy/sunDir.z;
+          vec4 shade = texture(plumeMap,p*plumeGrid.xy+vec2(.5,plumeGrid.z));
           for (int j=0;j<4;j++) {
             vec4 cloud = plumes[j];
             if (cloud.w<=0.) break;
             vec3 center = cloud.xyz-modelMatrix[3].xyz;
             float separate = smoothstep(1.,3.,length(center));
-            vec3 delta = center-local;
-            float t = max(0.,dot(delta,sunDir));
-            vec3 d = delta-t*sunDir;
-            d.y *= 1.45;
-            float shade = 1.-smoothstep(.09,1.03,dot(d,d)/(cloud.w*cloud.w));
-            sunlight *= 1.-.64*shade*opacity.x*separate*smoothstep(.2,2.6,t);
-            opacity = opacity.yzwx;
+            float t = dot(center-local,sunDir);
+            sunlight *= 1.-.82*shade.x*separate*smoothstep(.2,2.6,t);
+            shade = shade.yzwx;
           }
         }
         vec3 lampUV = (local+modelMatrix[3].xyz-lampOrigin)*lampScale;
@@ -1059,7 +1060,6 @@ export class Grenades {
     this.clouds.length = 0;
     this.previousMask = 0;
     if (this.groundShade) this.world.smokeShadows.scale.value = 0;
-    this.world.smokeShadows.opacity.set(0,0,0,0);
     for (const shadow of this.world.smokeShadows.volumes) shadow.w = 0;
     for (const item of this.items) if (item) {
       item.phase = 0;
@@ -1092,8 +1092,15 @@ export class Grenades {
     map.needsUpdate = true;
     this.lamps = {map, sunDepth, sunGrid, origin:new V(ox-cell/2,oy-cell/2,oz-cell/2),
                   scale:new V(1/(nx*cell),1/(ny*cell),1/(nz*cell))};
+    this.lamps.plumeGrid = new V();
+    this.lamps.plumeMap = null;
     if (this.world.smokeShadows.ground) {
       const shade = this.groundShade = new GroundShade(this.sunlight,this.world.sunDirection);
+      const projected = shade.projection;
+      const plumeMap = this.lamps.plumeMap = new THREE.DataTexture(projected.data,projected.width,projected.height);
+      plumeMap.minFilter = plumeMap.magFilter = THREE.LinearFilter;
+      plumeMap.needsUpdate = true;
+      this.lamps.plumeGrid.set(1/(projected.step*projected.width),1/(projected.step*projected.height),projected.offset);
       const texture = new THREE.DataTexture(shade.data,shade.side,shade.side,THREE.RedFormat);
       texture.minFilter = texture.magFilter = THREE.LinearFilter;
       texture.needsUpdate = true;
@@ -1205,8 +1212,7 @@ export class Grenades {
   }
 
   update(info, local, dt) {
-    const {volumes:shadows,opacity} = this.world.smokeShadows;
-    opacity.set(0,0,0,0);
+    const shadows = this.world.smokeShadows.volumes;
     for (const shadow of shadows) shadow.w = 0;
     let nShadows=0;
 
@@ -1322,7 +1328,11 @@ export class Grenades {
         continue;
       }
       const u = effect.material.uniforms;
-      if (!this.clouds.length) this.groundShade?.clear();
+      if (!this.clouds.length && this.groundShade) {
+        let mutual=false;
+        for (let k=slot+1;k<slots;k++) if (info[base+9*k+5]>0) { mutual=true; break; }
+        this.groundShade.clear(mutual);
+      }
       this.clouds.push(effect);
       const center = effect.position;
       center.y += 1.28;
@@ -1420,7 +1430,7 @@ export class Grenades {
       second.set(0,0,0,0);
       times.set(0,0,0,0);
       u.firstPath.value = u.secondPath.value = null;
-      let closestEdge = 6, nextEdge = 6, floorEdge = 6;
+      let closestEdge = 6, nextEdge = 6;
       for (const h of this.blasts) {
         const elapsed = h.age;
         if (elapsed > age) continue;
@@ -1433,15 +1443,6 @@ export class Grenades {
         const recovery = THREE.MathUtils.smoothstep(elapsed,.32,2.13);
         const flash = 1.8*(1-THREE.MathUtils.smoothstep(elapsed,0,.17));
         const path = this.pressurePath(h);
-        // Keep the ground shadow intact when the centre is sheltered.
-        const dx=Math.round((center.x-h.start.x)/PRESSURE_CELL);
-        const dy=Math.round((center.y-h.start.y)/PRESSURE_CELL);
-        const dz=Math.round((center.z-h.start.z)/PRESSURE_CELL);
-        const mid=(GRID-1)/2;
-        if (Math.max(Math.abs(dx),Math.abs(dy),Math.abs(dz))<=mid) {
-          const extra=path.image.data[mid+dx+GRID*(mid+dy+GRID*(mid+dz))]/32;
-          floorEdge = Math.min(floorEdge,edge+extra+radius*.45*recovery);
-        }
         const firstWave = edge<closestEdge;
         if (firstWave) {
           nextEdge = closestEdge;
@@ -1461,8 +1462,7 @@ export class Grenades {
         }
         (firstWave ? front : second).set(h.start.x-center.x,h.start.y-center.y,h.start.z-center.z,radius);
       }
-      // Share convection and extinction across the slices. The ground
-      // shadow also responds to pressure near the base of the plume.
+      // Share convection and extinction across the slices.
       const fade = ramp(age,11,14);
       const opacityAtAge = (1-fade)*ramp(age,0,.095);
       const pulse = 1-Math.exp(-5.3*age);
@@ -1487,18 +1487,16 @@ export class Grenades {
       u.motion.value.set(pulse,clock,1-Math.exp(-1.55*age),opacityAtAge*(1-.63*fade));
       const wind = .34*THREE.MathUtils.smoothstep(age,.45,10.5)+.94*fade;
       const drift = u.drift.value.set(wind,.85*fade,-.42*wind,fade);
-      const remaining = ramp(floorEdge,-4.5,-.5);
-      this.groundShade?.add(center,u.fillMap.value.image.data,u.growth.value,drift,heads,
-                            opacityAtAge,front.w ? u : null);
-      if (nShadows<shadows.length) {
-        const radius = 3.9*size*(1-.32*fade)*Math.sqrt(remaining);
-        const shadowOpacity = remaining*opacityAtAge;
-        if (radius>.08 && shadowOpacity>.001) {
-          opacity.setComponent(nShadows,shadowOpacity);
-          shadows[nShadows++].set(center.x+.54*drift.x,body.position.y+1.28*size+.54*drift.y,
-                                  center.z+.54*drift.z,radius);
-        }
+      // The projected mass already includes local clearing and recovery.
+      // Never drop the entire shadow when the blast reaches the centre.
+      let channel=-1;
+      if (nShadows<shadows.length && opacityAtAge>.001) {
+        channel=nShadows++;
+        shadows[channel].set(center.x+.54*drift.x,body.position.y+1.28*size+.54*drift.y,
+                             center.z+.54*drift.z,1);
       }
+      this.groundShade?.add(center,u.fillMap.value.image.data,u.growth.value,drift,heads,
+                            opacityAtAge,front.w ? u : null,channel);
       let count = 0;
       for (const h of this.holes) {
         if (count === 4) break;
@@ -1520,6 +1518,7 @@ export class Grenades {
       scale.value = this.clouds.length ? 1/SHADE_SPAN : 0;
       if (this.clouds.length) {
         this.groundShade.finish();
+        if (nShadows>1) this.lamps.plumeMap.needsUpdate = true;
         ground.value.needsUpdate = true;
       }
     }

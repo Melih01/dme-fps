@@ -221,4 +221,26 @@ assert.ok(sample(covered,2,0)>0);
 front.firstPath.value.image.data.fill(255);
 project(covered,1,front);
 assert.ok(sample(covered,-2,0)>0);
+// The four light-space channels must stay independent across pressure
+// updates and slot reuse. A shifted cloud along the same ray aligns.
+function castMass(slot,pressure,source=center) {
+  ground.clear(true);
+  ground.add(source,data,{x:1},{x:0,y:0,z:0,w:0},[],1,pressure,slot);
+  ground.finish();
+  const sum=[0,0,0,0];
+  ground.projection.data.forEach((v,i)=>sum[i%4]+=v);
+  return sum;
+}
+const full=castMass(0,null)[0];
+assert.ok(full>0);
+assert.deepEqual(castMass(2,front),[0,0,full,0]);
+front.firstPath.value.image.data.fill(0);
+const cleared=castMass(1,front);
+assert.ok(cleared[1]>0 && cleared[1]<full);
+assert.equal(cleared[2],0);
+assert.deepEqual(castMass(3,null),[0,0,0,full]);
+const prior=ground.projection.data.slice();
+castMass(3,null,{x:sun.x*3,y:center.y+sun.y*3,z:3});
+assert.deepEqual(ground.projection.data,prior);
+assert.deepEqual(castMass(-1,null),[0,0,0,0]);
 console.log('Smoke field OK');

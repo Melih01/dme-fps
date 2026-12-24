@@ -449,9 +449,26 @@ function splat(grid,x,z,value) {
   grid[at+SIDE+1]+=value*u*v;
 }
 
+// Sun-space view of the yard. One channel per cloud, so each receiver
+// can ignore its own shadow. Accumulate optical thickness before filtering.
+const W=128, V=48;
+function cast(depth,x,y,channel,mass) {
+  const i=Math.floor(x), j=Math.floor(y);
+  if (i<0 || i>=W-1 || j<0 || j>=V-1) return;
+  const at=4*(i+W*j)+channel, u=x-i, v=y-j;
+  depth[at]+=mass*(1-u)*(1-v);
+  depth[at+4]+=mass*u*(1-v);
+  depth[at+4*W]+=mass*(1-u)*v;
+  depth[at+4*W+4]+=mass*u*v;
+}
+
 export class GroundShade {
   constructor(sunlight, sun) {
     this.side=SIDE;
+    this.projection={width:W,height:V,step:STEP,offset:.375,data:new Uint8Array(W*V*4)};
+    this.depth=new Float32Array(W*V*4);
+    this.dx=sun.x/sun.z;
+    this.dy=sun.y/sun.z;
     this.data=new Uint8Array(SIDE*SIDE);
     this.direct=new Float32Array(SIDE*SIDE);
     this.contact=new Float32Array(SIDE*SIDE);
@@ -463,12 +480,14 @@ export class GroundShade {
     }
   }
 
-  clear() {
+  clear(mutual=false) {
+    this.mutual=mutual;
+    if (mutual) this.depth.fill(0);
     this.direct.fill(0);
     this.contact.fill(0);
   }
 
-  add(center, field, growth, drift, heads, opacity, pressure) {
+  add(center, field, growth, drift, heads, opacity, pressure, channel=-1) {
     if (opacity<=.001 || growth.x<.05) return;
     const size=growth.x, reach=5.15*size;
     const X=center.x/STEP+SIDE/2-.5, Z=center.z/STEP+SIDE/2-.5;
@@ -517,12 +536,27 @@ export class GroundShade {
           }
         }
         if (height<.8) splat(this.contact,X+x/2,Z+z/2,mass*(1-height/.8));
-        if (field[at+1]) splat(this.direct,px+x/2,pz+z/2,mass);
+        if (field[at+1]) {
+          splat(this.direct,px+x/2,pz+z/2,mass);
+          if (this.mutual && channel>=0 && channel<4) {
+            const wz=center.z+z*CELL;
+            const u=(center.x+x*CELL-this.dx*wz)/STEP+W*.5-.5;
+            const v=(height-this.dy*wz)/STEP+V*this.projection.offset-.5;
+            cast(this.depth,u,v,channel,mass);
+          }
+        }
       }
     }
   }
 
   finish() {
+    if (this.mutual) {
+      const data=this.projection.data;
+      for (let i=0;i<data.length;i++) {
+        const mass=this.depth[i];
+        data[i]=Math.round(255*mass/(mass+2.4));
+      }
+    }
     const d=this.direct, c=this.contact;
     for (let i=SIDE+1;i<d.length-SIDE-1;i++) {
       // Do not subtract sunlight twice under a roof or behind cover.

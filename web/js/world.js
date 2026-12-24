@@ -670,7 +670,6 @@ export class World {
     this.smokeShadows = {
       ground: {value:null}, scale: {value:0},
       volumes: Array.from({length:4},()=>new THREE.Vector4(0,0,0,0)),
-      opacity: new THREE.Vector4(0,0,0,0),
     };
     this.anisotropy = Math.min(port ? 2 : quality === 0 ? 1 : 4, renderer.capabilities.getMaxAnisotropy());
     this._buildSky();
