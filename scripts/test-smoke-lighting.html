@@ -76,6 +76,18 @@ function check(mobile, wall, slit=null) {
   if (slit!==null) {
     render(0,0);
     const data=ctx.getImageData(300,164,40,33).data;
+    if (slit===0) {
+      const rgb=[0,0,0];
+      for (let i=0;i<data.length;i+=4) {
+        for (let j=0;j<3;j++) rgb[j]+=data[i+j]/(40*33);
+      }
+      // With the shutter closed, open sky and warm yard bounce
+      // remain visible, but the shadow must stay below direct light.
+      const [r,g,b]=rgb;
+      if (r<55 || r>115 || r-g<6 || g-b<5) {
+        throw Error(JSON.stringify({mobile,shade:rgb}));
+      }
+    }
     let width=0;
     for (let y=0;y<33;y++) {
       let sum=0;

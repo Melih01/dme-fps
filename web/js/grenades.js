@@ -692,10 +692,15 @@ function volume(mobile, shadows, lamps, flashCount) {
                    + vec3(.008,.006,.004)*bounce*pocket
                    + vec3(.033,.016,.004)*low*(.24+.76*field.b)*pocket
                    + vec3(.05,.028,.012)*direct*sky;
-        // Cool sky fills the exposed shoulders in shade. Keep the warm
-        // bounce at ground level, and preserve enclosed interiors.
+        // Open shade receives amber light from the sunset horizon and
+        // ground. Retain the cool zenith on the tops of exposed rolls.
         float skylit = (1.-direct)*field.b;
-        color += skylit*(vec3(-.003,.002,.004) + (sky-.42)*vec3(.019,.030,.045));
+        float horizon = 1.-smoothstep(-.18,.82,q.y+.27*ambient);
+        float yard = skylit*(.54+.46*horizon);
+        color *= 1.-yard*vec3(.0,.18,.57);
+        color += yard*vec3(.047,.014,.002)*(.28+.72*pocket)*(.38+.62*sky)
+               *clamp(1.+1.45*folds+.31*ambient,.5,1.45);
+        color += skylit*(sky-.42)*vec3(.019,.030,.045)*(1.-.64*horizon);
         color = max(vec3(0.),color);
         // Forward scattering peaks on sunlit, optically thin folds.
         float mu = max(0.,sunAngle);
