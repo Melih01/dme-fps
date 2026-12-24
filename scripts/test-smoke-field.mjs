@@ -91,6 +91,16 @@ assert.ok(reflected[0]>shaded[0] && shaded[0]>shaded[2]);
 assert.ok(ocean[2]>ocean[0]);
 assert.deepEqual(sampleLamps([panel],[],[4,.75,0],bounce),[0,0,0]);
 assert.deepEqual(sampleLamps([panel,box([0,1,0],[.25,1,2])],[],[1,.75,0],bounce),[0,0,0]);
+// Contact is independent of illumination. Thin ceilings must occupy
+// their cells even if the scene has no lamps or bounce materials.
+{
+  const {data,nx,ny,cell,ox,oy,oz}=lampField([roof],[]);
+  const column=Math.round(-ox/cell)+nx*ny*Math.round(-oz/cell);
+  const contact=y=>data[4*(column+nx*Math.round((y-oy)/cell))+3];
+  assert.equal(contact(.75),0);
+  assert.equal(contact(1.25),255);
+  assert.equal(contact(1.75),0);
+}
 const amber=sampleLamps([],[warm]), blue=sampleLamps([],[cool]);
 assert.ok(amber[0]>amber[1] && amber[1]>amber[2] && amber[2]>0);
 assert.ok(blue[2]>blue[1] && blue[1]>blue[0] && blue[0]>0);

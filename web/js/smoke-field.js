@@ -277,6 +277,9 @@ export function lampField(obstacles, lights, bounce) {
   const mask=new Uint16Array(nx*ny*nz);
   const data=new Uint8Array(mask.length*4);
   rasterize(mask,obstacles,cell,ox,oy,oz,nx,ny,nz,!!bounce);
+  // Share the level occupancy with the slice shader. Linear filtering
+  // turns the solid-air boundary into a sub-cell contact weight.
+  for (let i=0;i<mask.length;i++) if (mask[i]) data[4*i+3]=255;
   if (bounce) bounceLight({data,nx,ny,nz,cell,ox,oy,oz},mask,obstacles,bounce);
   for (const {p,range,energy,color} of lights) {
     const cx=(p[0]-ox)/cell, cy=(p[1]-oy)/cell, cz=(p[2]-oz)/cell;

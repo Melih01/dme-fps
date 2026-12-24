@@ -188,7 +188,10 @@ function volume(mobile, shadows, lamps, flashCount) {
         float exitAt = mix(closest+halfChord,distanceToEye+radius,shell);
         float span = max(0.,exitAt-enter);
         float f = (index+.5*fraction)/count;
-        float warp = .52*(1.-shell);
+        // Concentrate the existing intervals near the eye before the
+        // camera crosses the plume. Preserve optical depth via the
+        // derivative in coverage and keep distant shells uniform.
+        float warp = .81*(1.-smoothstep(.81,1.32,distanceToEye/radius));
         coverage = .5*span/extent*(1.+warp*(2.*f-1.))*fraction*(LAYERS/count);
         local = eye+dir*(enter+span*f*(1.-warp*(1.-f)));
         vec3 uv = local/EXTENT+.5;
@@ -212,8 +215,11 @@ function volume(mobile, shadows, lamps, flashCount) {
           }
         }
         vec3 lampUV = (local+modelMatrix[3].xyz-lampOrigin)*lampScale;
-        vec3 irradiance = texture(lampMap,lampUV).rgb;
-        lampLight = irradiance*irradiance;
+        vec4 irradiance = texture(lampMap,lampUV);
+        lampLight = irradiance.rgb*irradiance.rgb;
+        // Taper each slice as it meets solid cover. Otherwise the depth
+        // test drops a whole interval at once on low ceilings.
+        coverage *= 1.-smoothstep(.12,.63,irradiance.a);
         vec3 ray = local-eye;
         sunAngle = dot(ray,sunDir)/max(.001,length(ray));
         waveVisibility = vec2(0.);
